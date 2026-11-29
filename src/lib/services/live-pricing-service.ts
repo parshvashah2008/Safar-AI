@@ -1229,28 +1229,54 @@ export function searchRealTimeFlights(query: FlightSearchQuery): LiveFlightOffer
   // Real-time timestamp (Strict 12-Hour Clock)
   const timeString = getCurrent12HourTime();
 
-  const isTier2Long = isDomesticIndia && distanceKm > 550 && (!['DEL', 'BOM', 'BLR'].includes(originAirport.code) || !['DEL', 'BOM', 'BLR'].includes(destAirport.code));
+  // Authentic direct corridor verification
+  const routePair = `${originAirport.code}-${destAirport.code}`;
+  const reversePair = `${destAirport.code}-${originAirport.code}`;
+  const DIRECT_DOMESTIC_CORRIDORS = new Set([
+    'BOM-DEL', 'DEL-BOM', 'BOM-BLR', 'BLR-BOM', 'BOM-MAA', 'MAA-BOM',
+    'BOM-HYD', 'HYD-BOM', 'BOM-CCU', 'CCU-BOM', 'BOM-GOI', 'GOI-BOM',
+    'BOM-GOX', 'GOX-BOM', 'BOM-IXE', 'IXE-BOM', 'BOM-COK', 'COK-BOM',
+    'BOM-AMD', 'AMD-BOM', 'BOM-PNQ', 'PNQ-BOM', 'BOM-JAI', 'JAI-BOM',
+    'DEL-BLR', 'BLR-DEL', 'DEL-MAA', 'MAA-DEL', 'DEL-HYD', 'HYD-DEL',
+    'DEL-CCU', 'CCU-DEL', 'DEL-GOI', 'GOI-DEL', 'DEL-COK', 'COK-DEL',
+    'DEL-AMD', 'AMD-DEL', 'DEL-PNQ', 'PNQ-DEL', 'DEL-JAI', 'JAI-DEL',
+    'DEL-SXR', 'SXR-DEL', 'DEL-IXC', 'IXC-DEL', 'DEL-LKO', 'LKO-DEL',
+    'BLR-MAA', 'MAA-BLR', 'BLR-HYD', 'HYD-BLR', 'BLR-COK', 'COK-BLR',
+    'BLR-TRV', 'TRV-BLR', 'BLR-IXE', 'IXE-BLR', 'BLR-GOI', 'GOI-BLR',
+    'MAA-HYD', 'HYD-MAA', 'MAA-COK', 'COK-MAA', 'CCU-HYD', 'HYD-CCU',
+  ]);
+
+  const hasDirectCommercialCorridor = DIRECT_DOMESTIC_CORRIDORS.has(routePair) || DIRECT_DOMESTIC_CORRIDORS.has(reversePair);
 
   return templates.map((tmpl, index) => {
     // Determine stops and duration
-    const stops = isRegionalOriginIntl
-      ? (tmpl.hubTransit?.includes('+') ? 2 : 1)
-      : (tmpl.hubTransit ? 1 : (isTier2Long && tmpl.tier !== 'fastest_expensive' ? 1 : 0));
+    let stops = 0;
+    let stopDetails = 'Non-Stop Direct';
+    let durationMinutes = nonStopFlightMinutes;
 
-    const stopDetails = isRegionalOriginIntl && gateway
-      ? (tmpl.hubTransit?.includes('+')
-          ? `2 Stops via ${tmpl.hubTransit}`
-          : `1 Gateway Stop via ${tmpl.hubTransit || `${gateway.hubCity} (${gateway.hubCode} T2)`}`)
-      : (tmpl.hubTransit
-          ? `1 Stop via ${tmpl.hubTransit}`
-          : (stops === 1 ? '1 Stop via Mumbai (BOM) / Bengaluru (BLR)' : 'Non-Stop Direct'));
+    if (isRegionalOriginIntl) {
+      stops = tmpl.hubTransit?.includes('+') ? 2 : 1;
+      stopDetails = tmpl.hubTransit?.includes('+')
+        ? `2 Stops via ${tmpl.hubTransit}`
+        : `1 Gateway Stop via ${tmpl.hubTransit || `${gateway?.hubCity || 'Mumbai'} (${gateway?.hubCode || 'BOM'} T2)`}`;
+      durationMinutes = Math.round(nonStopFlightMinutes + (stops === 2 ? 280 : 175));
+    } else if (tmpl.hubTransit) {
+      stops = 1;
+      stopDetails = `1 Stop via ${tmpl.hubTransit}`;
+      durationMinutes = Math.round(nonStopFlightMinutes + 130);
+    } else if (isDomesticIndia && !hasDirectCommercialCorridor) {
+      // For any route without a direct commercial corridor (e.g. NAG to IXE, AKD to IXE)
+      stops = 1;
+      const transitHubCode = originAirport.code === 'NAG' ? 'BOM' : 'BLR';
+      const transitHubCity = originAirport.code === 'NAG' ? 'Mumbai' : 'Bengaluru';
+      stopDetails = `1 Stop via ${transitHubCity} (${transitHubCode}) • 1h 40m layover`;
+      durationMinutes = Math.round(nonStopFlightMinutes + 140 + (index * 20));
+    }
 
-    const durationMinutes = isRegionalOriginIntl
-      ? Math.round(nonStopFlightMinutes + (stops === 2 ? 280 : 175))
-      : (stops === 1 ? Math.round(nonStopFlightMinutes + 130) : nonStopFlightMinutes);
-
-    // Flight number
-    const flightNum = `${tmpl.flightPrefix}${100 + index * 47 + (originAirport.code.charCodeAt(0) % 50)}`;
+    // Flight number (shows connecting pairs when multi-leg)
+    const flightNum = stops === 1
+      ? `${tmpl.flightPrefix}${200 + index * 31} / ${tmpl.flightPrefix}${510 + index * 43}`
+      : `${tmpl.flightPrefix}${100 + index * 47 + (originAirport.code.charCodeAt(0) % 50)}`;
 
     // Calculate total base USD
     const totalUSD = rawBaseUSD * tmpl.priceFactor * proximityMultiplier * cabinMul * tickMultiplier * passengers;

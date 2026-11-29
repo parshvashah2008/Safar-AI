@@ -36,6 +36,9 @@ import {
   ArrowRight,
   ChevronDown,
   ChevronUp,
+  ArrowLeftRight,
+  Radio,
+  CloudSun,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -65,9 +68,10 @@ import {
 import { formatTo12Hour, getCurrent12HourTime } from '@/lib/utils/time-format';
 import { SYNC_EVENTS, emitCurrencyChange, getStoredActiveSearch, useActiveSearch } from '@/lib/services/sync-bus';
 import { isStaticHost } from '@/lib/config';
+import { fetchLiveWeather, fetchFlightTracker } from '@/lib/services/api-client';
 import type { Booking, BookingType, Trip } from '@/types';
 
-type SearchCategory = 'flight' | 'train' | 'car_bus' | 'ship' | 'hotel' | 'dining';
+type SearchCategory = 'flight' | 'train' | 'car_bus' | 'ship' | 'hotel' | 'dining' | 'radar';
 
 function BookingsContent() {
   const searchParams = useSearchParams();
@@ -85,16 +89,59 @@ function BookingsContent() {
 
   // Search Engine State
   const [activeCategory, setActiveCategory] = useState<SearchCategory>(initialCategory);
-  const [searchOrigin, setSearchOrigin] = useState(initialOriginFromParam || 'Mumbai (BOM)');
-  const [searchDest, setSearchDest] = useState(initialDestFromParam || 'Palitana (BVP)');
-  const [searchDate, setSearchDate] = useState('2026-11-20');
-  const [passengers, setPassengers] = useState<number>(stored.travelers || 2);
+  const [searchOrigin, setSearchOrigin] = useState(initialOriginFromParam || 'Mumbai');
+  const [searchDest, setSearchDest] = useState(initialDestFromParam || 'Mangalore');
+  const [searchDate, setSearchDate] = useState(() => {
+    if (typeof window !== 'undefined') {
+      const d = new Date();
+      d.setDate(d.getDate() + 1);
+      return d.toISOString().split('T')[0];
+    }
+    return '2026-11-30';
+  });
+  const [passengers, setPassengers] = useState<number>(stored.travelers || 1);
   const [cabinClass, setCabinClass] = useState<'economy' | 'premium_economy' | 'business' | 'first'>('economy');
   const [selectedCurrency, setSelectedCurrency] = useState<string>('INR');
   const [flightSort, setFlightSort] = useState<'cheapest' | 'fastest' | 'value'>('cheapest');
   const [strategyFilter, setStrategyFilter] = useState<'all' | 'super_money_saver' | 'balanced' | 'fastest_expensive'>('all');
   const [nonStopOnly, setNonStopOnly] = useState<boolean>(false);
   const [expandedOfferId, setExpandedOfferId] = useState<string | null>(null);
+
+  // Live Weather for Destination
+  const [destWeather, setDestWeather] = useState<{
+    city: string;
+    temperature: number;
+    temperatureUnit: string;
+    condition: string;
+    icon: string;
+    isLive: boolean;
+  } | null>(null);
+
+  // Live Flight Radar & Tracking State
+  const [trackerInput, setTrackerInput] = useState('6E-5382');
+  const [trackedData, setTrackedData] = useState<any>(null);
+  const [isTracking, setIsTracking] = useState(false);
+
+  const handleSwapOriginDest = () => {
+    const temp = searchOrigin;
+    setSearchOrigin(searchDest);
+    setSearchDest(temp);
+  };
+
+  const handleTrackFlight = async (flightNum?: string) => {
+    const target = (flightNum || trackerInput).trim();
+    if (!target) return;
+    setIsTracking(true);
+    try {
+      const data = await fetchFlightTracker(target);
+      setTrackedData(data);
+      setActiveCategory('radar');
+    } catch (err) {
+      console.warn('Track flight error:', err);
+    } finally {
+      setIsTracking(false);
+    }
+  };
 
   // AI Fare Advisor state
   const [aiFareAdvice, setAiFareAdvice] = useState<any>(null);
@@ -382,6 +429,24 @@ function BookingsContent() {
   const originProfile = useMemo(() => resolveCityTransitProfile(searchOrigin), [searchOrigin]);
   const destProfile = useMemo(() => resolveCityTransitProfile(searchDest), [searchDest]);
 
+  // Real-time live destination weather
+  useEffect(() => {
+    let active = true;
+    async function loadWeather() {
+      if (!destProfile?.city) return;
+      try {
+        const w = await fetchLiveWeather(destProfile.lat, destProfile.lng, destProfile.city);
+        if (active && w) {
+          setDestWeather(w);
+        }
+      } catch (err) {}
+    }
+    loadWeather();
+    return () => {
+      active = false;
+    };
+  }, [destProfile?.city, destProfile?.lat, destProfile?.lng]);
+
   const roadwayData = useMemo(() => {
     const res = searchRealTimeRoadways(searchOrigin, searchDest, searchDate, selectedCurrency, liveRates);
     let offers = res.offers;
@@ -603,7 +668,7 @@ function BookingsContent() {
               onClick={() => setActiveCategory('flight')}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
                 activeCategory === 'flight'
-                  ? 'bg-white dark:bg-[#121c17] text-[#0d5c48] dark:text-emerald-400 shadow-xs ring-1 ring-[#0d5c48]/20'
+                  ? 'bg-white dark:bg-[#121c17] text-[#0d5c48] dark:text-emerald-400 shadow-xs ring-1 ring-[#0d5c48]/20 font-bold'
                   : 'text-ink-600 dark:text-ink-400 hover:text-ink-900 dark:hover:text-white'
               }`}
             >
@@ -615,7 +680,7 @@ function BookingsContent() {
               onClick={() => setActiveCategory('train')}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
                 activeCategory === 'train'
-                  ? 'bg-white dark:bg-[#121c17] text-[#0d5c48] dark:text-emerald-400 shadow-xs ring-1 ring-[#0d5c48]/20'
+                  ? 'bg-white dark:bg-[#121c17] text-[#0d5c48] dark:text-emerald-400 shadow-xs ring-1 ring-[#0d5c48]/20 font-bold'
                   : 'text-ink-600 dark:text-ink-400 hover:text-ink-900 dark:hover:text-white'
               }`}
             >
@@ -627,7 +692,7 @@ function BookingsContent() {
               onClick={() => setActiveCategory('car_bus')}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
                 activeCategory === 'car_bus'
-                  ? 'bg-white dark:bg-[#121c17] text-[#0d5c48] dark:text-emerald-400 shadow-xs ring-1 ring-[#0d5c48]/20'
+                  ? 'bg-white dark:bg-[#121c17] text-[#0d5c48] dark:text-emerald-400 shadow-xs ring-1 ring-[#0d5c48]/20 font-bold'
                   : 'text-ink-600 dark:text-ink-400 hover:text-ink-900 dark:hover:text-white'
               }`}
             >
@@ -639,7 +704,7 @@ function BookingsContent() {
               onClick={() => setActiveCategory('ship')}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
                 activeCategory === 'ship'
-                  ? 'bg-white dark:bg-[#121c17] text-[#0d5c48] dark:text-emerald-400 shadow-xs ring-1 ring-[#0d5c48]/20'
+                  ? 'bg-white dark:bg-[#121c17] text-[#0d5c48] dark:text-emerald-400 shadow-xs ring-1 ring-[#0d5c48]/20 font-bold'
                   : 'text-ink-600 dark:text-ink-400 hover:text-ink-900 dark:hover:text-white'
               }`}
             >
@@ -651,7 +716,7 @@ function BookingsContent() {
               onClick={() => setActiveCategory('hotel')}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
                 activeCategory === 'hotel'
-                  ? 'bg-white dark:bg-[#121c17] text-[#0d5c48] dark:text-emerald-400 shadow-xs ring-1 ring-[#0d5c48]/20'
+                  ? 'bg-white dark:bg-[#121c17] text-[#0d5c48] dark:text-emerald-400 shadow-xs ring-1 ring-[#0d5c48]/20 font-bold'
                   : 'text-ink-600 dark:text-ink-400 hover:text-ink-900 dark:hover:text-white'
               }`}
             >
@@ -663,20 +728,46 @@ function BookingsContent() {
               onClick={() => setActiveCategory('dining')}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
                 activeCategory === 'dining'
-                  ? 'bg-white dark:bg-[#121c17] text-[#0d5c48] dark:text-emerald-400 shadow-xs ring-1 ring-[#0d5c48]/20'
+                  ? 'bg-white dark:bg-[#121c17] text-[#0d5c48] dark:text-emerald-400 shadow-xs ring-1 ring-[#0d5c48]/20 font-bold'
                   : 'text-ink-600 dark:text-ink-400 hover:text-ink-900 dark:hover:text-white'
               }`}
             >
               <Utensils className="w-3.5 h-3.5" />
               <span>🍽️ Dining</span>
             </button>
+
+            <button
+              onClick={() => setActiveCategory('radar')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                activeCategory === 'radar'
+                  ? 'bg-white dark:bg-[#121c17] text-[#0d5c48] dark:text-emerald-400 shadow-xs ring-1 ring-[#0d5c48]/20 font-bold'
+                  : 'text-ink-600 dark:text-ink-400 hover:text-ink-900 dark:hover:text-white'
+              }`}
+            >
+              <Radio className="w-3.5 h-3.5 text-emerald-500 animate-pulse" />
+              <span>📡 Flight Radar</span>
+            </button>
           </div>
         </div>
 
         {/* Live Search Parameter Bar */}
         <div className="p-4 bg-sand-50/70 dark:bg-[#18251f]/50 rounded-xl border border-sand-200 dark:border-[#1e2e26] space-y-3.5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="space-y-1">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+            <span className="text-xs font-bold text-ink-800 dark:text-sand-100 flex items-center gap-2">
+              <span>Search Real-Time Itineraries</span>
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+            </span>
+            {destWeather && (
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/40 text-[11px] font-mono text-emerald-900 dark:text-emerald-300">
+                <span>{destWeather.icon}</span>
+                <span className="font-semibold">{destWeather.city}:</span>
+                <span>{destWeather.temperature}{destWeather.temperatureUnit} • {destWeather.condition}</span>
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+            <div className="sm:col-span-4 space-y-1">
               <Label className="text-[10px] font-mono uppercase text-ink-500 dark:text-ink-400">
                 {activeCategory === 'hotel' || activeCategory === 'dining'
                   ? 'Location / Destination'
@@ -706,7 +797,23 @@ function BookingsContent() {
               />
             </div>
 
-            <div className="space-y-1">
+            {/* Quick Swap Button */}
+            {activeCategory !== 'hotel' && activeCategory !== 'dining' && activeCategory !== 'radar' && (
+              <div className="sm:col-span-1 flex items-center justify-center pb-0.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  onClick={handleSwapOriginDest}
+                  title="Swap Origin and Destination"
+                  className="h-8 w-8 rounded-full border-sand-300 dark:border-[#22332a] bg-white dark:bg-[#121c17] text-teal-800 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 shrink-0"
+                >
+                  <ArrowLeftRight className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+            )}
+
+            <div className={activeCategory === 'hotel' || activeCategory === 'dining' || activeCategory === 'radar' ? "sm:col-span-4 space-y-1" : "sm:col-span-3 space-y-1"}>
               <Label className="text-[10px] font-mono uppercase text-ink-500 dark:text-ink-400">
                 {activeCategory === 'hotel' || activeCategory === 'dining'
                   ? 'Property / Cuisine Style'
@@ -730,7 +837,7 @@ function BookingsContent() {
               />
             </div>
 
-            <div className="space-y-1">
+            <div className="sm:col-span-2 space-y-1">
               <Label className="text-[10px] font-mono uppercase text-ink-500 dark:text-ink-400">Travel Date</Label>
               <Input
                 type="date"
@@ -740,7 +847,7 @@ function BookingsContent() {
               />
             </div>
 
-            <div className="space-y-1">
+            <div className="sm:col-span-2 space-y-1">
               <Label className="text-[10px] font-mono uppercase text-ink-500 dark:text-ink-400">Display Currency</Label>
               <select
                 value={selectedCurrency}
@@ -941,7 +1048,7 @@ function BookingsContent() {
                     key={flight.id}
                     className="rounded-2xl border border-sand-200 dark:border-[#1e2e26] p-5 bg-white dark:bg-[#15221b] shadow-2xs hover:shadow-card transition-all space-y-4"
                   >
-                    {/* Top Row: Airline, Flight Code, Trend Tag & Seats Remaining */}
+                    {/* Top Row: Airline, Flight Code, Route Type */}
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-sand-100 dark:border-[#22332a] pb-3">
                       <div className="flex items-center gap-2.5">
                         <span className="font-mono text-xs font-bold text-teal-900 dark:text-emerald-300 bg-teal-50 dark:bg-emerald-950/80 px-2.5 py-1 rounded-lg border border-teal-200/80 dark:border-emerald-800/40">
@@ -952,25 +1059,23 @@ function BookingsContent() {
                             <h4 className="font-serif text-base font-bold text-ink-900 dark:text-white leading-tight">
                               {flight.airline}
                             </h4>
-                            {flight.tierBadge && (
-                              <span className="font-mono text-[9px] uppercase font-bold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/60 text-emerald-900 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-700">
-                                {flight.tierBadge}
-                              </span>
-                            )}
                           </div>
                           <span className="text-[11px] text-ink-400 font-mono">
-                            {flight.aircraft} {flight.tierDescription ? `• ${flight.tierDescription}` : ''}
+                            {flight.aircraft}
                           </span>
                         </div>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-[10px] font-mono font-medium px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/40">
-                          {flight.priceConfidenceText}
-                        </span>
-                        <span className="text-[10px] font-mono text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/60 px-2 py-0.5 rounded-md border border-amber-200 dark:border-amber-800/40">
-                          ⚡ {flight.seatsRemaining} seats left at this fare
-                        </span>
+                        {flight.stops === 0 ? (
+                          <span className="text-[10px] font-mono font-bold px-2.5 py-1 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-900 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700">
+                            ✓ Non-Stop Direct
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-mono font-medium px-2.5 py-1 rounded-full bg-teal-50 dark:bg-emerald-950/70 text-teal-800 dark:text-emerald-300 border border-teal-200 dark:border-emerald-800/40">
+                            {flight.stopDetails}
+                          </span>
+                        )}
                       </div>
                     </div>
 
@@ -1105,9 +1210,29 @@ function BookingsContent() {
                           rel="noreferrer"
                           className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-[#094032] to-[#0d5c48] hover:from-[#063327] hover:to-[#094738] text-white text-xs font-semibold shadow-xs transition-colors"
                         >
-                          <span>Book on Google Flights</span>
+                          <span>Google Flights</span>
                           <ExternalLink className="w-3.5 h-3.5 text-amber-200" />
                         </a>
+
+                        <a
+                          href={flight.bookingLinks.skyscanner}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-sand-300 dark:border-[#22332a] hover:bg-sand-50 dark:hover:bg-[#18251f] text-ink-700 dark:text-ink-200 text-xs font-medium transition-colors"
+                        >
+                          <span>Skyscanner</span>
+                          <ExternalLink className="w-3.5 h-3.5 text-sky-500" />
+                        </a>
+
+                        <button
+                          type="button"
+                          onClick={() => handleTrackFlight(flight.flightNumber)}
+                          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-sand-300 dark:border-[#22332a] hover:bg-sand-50 dark:hover:bg-[#18251f] text-ink-700 dark:text-ink-200 text-xs font-medium transition-colors"
+                          title="Track real-time flight telemetry and radar status"
+                        >
+                          <Radio className="w-3.5 h-3.5 text-emerald-500" />
+                          <span>Track Status</span>
+                        </button>
 
                         <button
                           type="button"
@@ -1123,6 +1248,147 @@ function BookingsContent() {
                 );
               })}
             </div>
+          </div>
+        )}
+
+        {/* ============================================================== */}
+        {/* LIVE FLIGHT RADAR & REAL-TIME TELEMETRY TRACKER */}
+        {/* ============================================================== */}
+        {activeCategory === 'radar' && (
+          <div className="space-y-6 animate-in fade-in-0 duration-200">
+            {/* Radar Header & Search Box */}
+            <div className="p-6 rounded-2xl bg-gradient-to-br from-[#07241c] via-[#0b382c] to-[#07241c] text-white space-y-4 shadow-elevated border border-emerald-900/60">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <Radio className="w-5 h-5 text-emerald-400 animate-pulse" />
+                    <h3 className="font-serif text-xl font-bold text-white">Live Global Flight Radar & Telemetry</h3>
+                  </div>
+                  <p className="text-xs text-sand-300">
+                    Real-time flight status, gate telemetry, active altitude, and live ground tracking for any flight worldwide.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 text-xs font-mono font-semibold">
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+                    RADAR ACTIVE
+                  </span>
+                </div>
+              </div>
+
+              {/* Flight Search Input */}
+              <div className="flex flex-col sm:flex-row items-center gap-2 pt-2">
+                <div className="relative flex-1 w-full">
+                  <Search className="w-4 h-4 text-emerald-300 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <Input
+                    value={trackerInput}
+                    onChange={(e) => setTrackerInput(e.target.value)}
+                    placeholder="Enter Flight Number (e.g. 6E-5382, AI-101, QP-112, EK-500)"
+                    className="pl-10 h-11 bg-black/40 border-emerald-500/30 text-white placeholder:text-sand-400 font-mono text-sm rounded-xl focus:border-emerald-400"
+                  />
+                </div>
+                <Button
+                  type="button"
+                  onClick={() => handleTrackFlight()}
+                  disabled={isTracking}
+                  className="w-full sm:w-auto h-11 px-6 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-semibold gap-2 shadow-sm"
+                >
+                  <Radio className={`w-4 h-4 ${isTracking ? 'animate-spin' : ''}`} />
+                  <span>{isTracking ? 'Scanning Radar...' : 'Track Flight Status'}</span>
+                </Button>
+              </div>
+
+              {/* Quick Sample Flight Pills */}
+              <div className="flex flex-wrap items-center gap-1.5 pt-1 text-xs text-sand-300 font-mono">
+                <span className="text-sand-400">Quick Track:</span>
+                {['6E-5382', 'AI-101', 'QP-112', 'EK-500', 'LX-154'].map((code) => (
+                  <button
+                    key={code}
+                    type="button"
+                    onClick={() => {
+                      setTrackerInput(code);
+                      handleTrackFlight(code);
+                    }}
+                    className="px-2.5 py-0.5 rounded-lg bg-white/10 hover:bg-white/20 text-emerald-200 border border-white/10 transition-colors"
+                  >
+                    {code}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Radar Telemetry Display Card */}
+            {trackedData ? (
+              <div className="rounded-2xl border border-sand-200 dark:border-[#1e2e26] bg-white dark:bg-[#15221b] p-6 shadow-card space-y-6">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-sand-200 dark:border-[#22332a] pb-4">
+                  <div className="flex items-center gap-3">
+                    <span className="text-3xl">{trackedData.logo || '✈️'}</span>
+                    <div>
+                      <h4 className="font-serif text-xl font-bold text-ink-900 dark:text-white">
+                        {trackedData.airline} • {trackedData.flightNumber}
+                      </h4>
+                      <span className="text-xs text-ink-500 dark:text-sand-400 font-mono">
+                        Aircraft: {trackedData.aircraft}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="px-3 py-1 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-900 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 text-xs font-mono font-bold">
+                      {trackedData.statusBadge}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Flight Route Progress Visualizer */}
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between text-xs font-mono text-ink-600 dark:text-sand-300">
+                    <div>
+                      <span className="block font-bold text-base text-ink-900 dark:text-white">{trackedData.departure.scheduled}</span>
+                      <span className="text-[11px] text-ink-400">Terminal {trackedData.departure.terminal} • Gate {trackedData.departure.gate}</span>
+                    </div>
+                    <div className="text-center font-bold text-emerald-600 dark:text-emerald-400">
+                      <span>{trackedData.progressPercentage}% Completed</span>
+                    </div>
+                    <div className="text-right">
+                      <span className="block font-bold text-base text-ink-900 dark:text-white">{trackedData.arrival.scheduled}</span>
+                      <span className="text-[11px] text-ink-400">Terminal {trackedData.arrival.terminal} • Gate {trackedData.arrival.gate}</span>
+                    </div>
+                  </div>
+
+                  {/* Visual Bar */}
+                  <div className="h-2 w-full bg-sand-200 dark:bg-[#22332a] rounded-full relative overflow-hidden">
+                    <div
+                      className="h-full bg-gradient-to-r from-emerald-600 to-teal-400 rounded-full transition-all duration-700"
+                      style={{ width: `${trackedData.progressPercentage}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* Telemetry Stats Grid */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
+                  <div className="p-3 rounded-xl bg-sand-50 dark:bg-[#18251f] border border-sand-200 dark:border-[#22332a]">
+                    <span className="text-[10px] text-ink-400 uppercase font-mono block">Cruising Altitude</span>
+                    <span className="text-sm font-bold text-ink-900 dark:text-white font-mono">{trackedData.telemetry?.altitude || '36,000 ft'}</span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-sand-50 dark:bg-[#18251f] border border-sand-200 dark:border-[#22332a]">
+                    <span className="text-[10px] text-ink-400 uppercase font-mono block">Ground Speed</span>
+                    <span className="text-sm font-bold text-ink-900 dark:text-white font-mono">{trackedData.telemetry?.speed || '860 km/h'}</span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-sand-50 dark:bg-[#18251f] border border-sand-200 dark:border-[#22332a]">
+                    <span className="text-[10px] text-ink-400 uppercase font-mono block">Departure Gate</span>
+                    <span className="text-sm font-bold text-ink-900 dark:text-white font-mono">{trackedData.departure.gate}</span>
+                  </div>
+                  <div className="p-3 rounded-xl bg-sand-50 dark:bg-[#18251f] border border-sand-200 dark:border-[#22332a]">
+                    <span className="text-[10px] text-ink-400 uppercase font-mono block">Arrival Gate</span>
+                    <span className="text-sm font-bold text-ink-900 dark:text-white font-mono">{trackedData.arrival.gate}</span>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="text-center py-10 px-4 rounded-2xl border border-dashed border-sand-300 dark:border-[#22332a] text-sand-500 text-xs font-mono">
+                Click any flight or enter a flight number above to inspect live radar telemetry and satellite positioning.
+              </div>
+            )}
           </div>
         )}
 
@@ -1278,7 +1544,6 @@ function BookingsContent() {
           </div>
         )}
 
-        {/* ============================================================== */}
         {/* ============================================================== */}
         {/* CAR OR BUS RESULTS (HIGHWAY & SLEEPER COACHES) */}
         {/* ============================================================== */}

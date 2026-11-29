@@ -115,7 +115,7 @@ function PlannerContent() {
   const initialTravelers = !isNaN(cleanTravelers) && cleanTravelers > 0 ? cleanTravelers : (stored.travelers || 2);
 
   const paramBudgetRaw = searchParams?.get('budget');
-  const cleanBudget = paramBudgetRaw ? Number(paramBudgetRaw.replace(/^0+(?=\d)/, '')) : NaN;
+  const cleanBudget = paramBudgetRaw ? Number(paramBudgetRaw.replace(/^0+/, '')) : NaN;
   const initialRawBudget = !isNaN(cleanBudget) && cleanBudget > 0 ? cleanBudget : (stored.budget || 40000);
   const initialBudget = (initialRawBudget >= 1000000 || initialRawBudget === 4000000 || initialRawBudget === 40000000) ? 40000 : initialRawBudget;
 
@@ -748,7 +748,7 @@ function PlannerContent() {
                     onFocus={(e) => e.target.select()}
                     onChange={(e) => {
                       const digitsOnly = e.target.value.replace(/\D/g, '');
-                      const clean = digitsOnly.replace(/^0+(?=\d)/, '');
+                      const clean = digitsOnly.replace(/^0+/, '');
                       setForm((prev) => ({ ...prev, budget: clean === '' ? 0 : Number(clean) }));
                     }}
                     placeholder="e.g. 40,000"

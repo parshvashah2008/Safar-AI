@@ -629,7 +629,7 @@ Return JSON ONLY:
                   onFocus={(e) => e.target.select()}
                   onChange={(e) => {
                     const digitsOnly = e.target.value.replace(/\D/g, '');
-                    const clean = digitsOnly.replace(/^0+(?=\d)/, '');
+                    const clean = digitsOnly.replace(/^0+/, '');
                     setAmount(clean);
                   }}
                 />
