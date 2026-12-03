@@ -137,13 +137,22 @@ export function getStoredActiveSearch(): ActiveSearchPayload {
   };
 }
 
+const DEFAULT_ACTIVE_SEARCH: ActiveSearchPayload = {
+  destination: '',
+  travelers: 2,
+  budget: 35000,
+  origin: 'Mumbai',
+  transportMode: 'any',
+};
+
 export function useActiveSearch() {
-  const [activeSearch, setActiveSearch] = useState<ActiveSearchPayload>(() => getStoredActiveSearch());
+  // Always start with deterministic SSR-safe fallback to prevent React hydration mismatch (#418)
+  const [activeSearch, setActiveSearch] = useState<ActiveSearchPayload>(DEFAULT_ACTIVE_SEARCH);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    // Refresh from localStorage on mount
+    // Refresh from localStorage strictly after client hydration
     const latest = getStoredActiveSearch();
     setActiveSearch(latest);
 
@@ -158,7 +167,7 @@ export function useActiveSearch() {
       if (e.key === 'safar_active_search' && e.newValue) {
         try {
           setActiveSearch(JSON.parse(e.newValue));
-        } catch (err) {}
+        } catch {}
       } else if (e.key === 'safar_active_destination' && e.newValue) {
         setActiveSearch((prev) => ({ ...prev, destination: e.newValue || '' }));
       }
@@ -182,22 +191,16 @@ export function useActiveSearch() {
 }
 
 /**
- * React Hook: Sync with global currency changes reactively
+ * React Hook: Sync with global currency changes reactively (Hydration-safe)
  */
 export function useSyncedCurrency(initialCurrency: string = 'INR') {
-  const [currency, setCurrency] = useState<string>(() => {
-    if (typeof window !== 'undefined') {
-      return localStorage.getItem('safar_default_currency') || initialCurrency;
-    }
-    return initialCurrency;
-  });
+  const [currency, setCurrency] = useState<string>(initialCurrency);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    // Read stored value on mount
     const stored = localStorage.getItem('safar_default_currency');
-    if (stored && stored !== currency) {
+    if (stored) {
       setCurrency(stored);
     }
 

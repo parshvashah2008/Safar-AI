@@ -91,12 +91,14 @@ export default function HomePage() {
   const [travelers, setTravelers] = useState(String(activeSearch.travelers || '2'));
   const [budget, setBudget] = useState(String(activeSearch.budget || '35000'));
 
-  // Keep local fields in sync if activeSearch changed externally
+  // Keep local fields in sync when activeSearch hydrates cleanly after mount
   useEffect(() => {
-    if (activeSearch.destination && !quickSearch) {
-      setQuickSearch(activeSearch.destination);
-    }
-  }, [activeSearch.destination]);
+    if (activeSearch.destination) setQuickSearch((prev) => prev || activeSearch.destination);
+    if (activeSearch.origin) setQuickOrigin((prev) => prev || activeSearch.origin || '');
+    if (activeSearch.transportMode) setSelectedTransport(activeSearch.transportMode);
+    if (activeSearch.travelers) setTravelers(String(activeSearch.travelers));
+    if (activeSearch.budget) setBudget(String(activeSearch.budget));
+  }, [activeSearch]);
 
   const handleQuickSubmit = (e: React.FormEvent) => {
     e.preventDefault();

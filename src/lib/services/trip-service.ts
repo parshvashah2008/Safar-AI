@@ -1,11 +1,12 @@
 import { generateId, daysBetween, dateRange } from '@/lib/utils';
 import { formatTo12Hour } from '@/lib/utils/time-format';
+import { getSupabaseBrowserClient } from '@/lib/supabase/client';
+import { getActiveSession } from '@/lib/auth/session';
 import type { Trip, ItineraryDay, ItineraryStop, AIItineraryDay } from '@/types';
 
 const STORAGE_KEY_TRIPS = 'safar_trips_v1';
 const STORAGE_KEY_DAYS = 'safar_days_v1';
 const STORAGE_KEY_STOPS = 'safar_stops_v1';
-const STORAGE_KEY_INITIALIZED = 'safar_trips_initialized_v2';
 
 // In-memory cache
 const memoryTrips = new Map<string, Trip>();
@@ -27,8 +28,12 @@ function persistAll() {
     const daysObj: Record<string, ItineraryDay[]> = {};
     const stopsObj: Record<string, ItineraryStop[]> = {};
 
-    memoryDays.forEach((v, k) => { daysObj[k] = v; });
-    memoryStops.forEach((v, k) => { stopsObj[k] = v; });
+    memoryDays.forEach((v, k) => {
+      daysObj[k] = v;
+    });
+    memoryStops.forEach((v, k) => {
+      stopsObj[k] = v;
+    });
 
     storage.setItem(STORAGE_KEY_TRIPS, JSON.stringify(tripsArr));
     storage.setItem(STORAGE_KEY_DAYS, JSON.stringify(daysObj));
@@ -68,7 +73,6 @@ function syncFromStorage() {
 
 function initializeDemoData() {
   syncFromStorage();
-  // Cleanse any old legacy dummy IDs if they were stored previously
   const legacyIds = ['demo-jaipur-2026', 'demo-bali-2026', 'demo-kyoto-2026'];
   let cleansed = false;
   for (const id of legacyIds) {
@@ -89,7 +93,7 @@ export function createLocalStarterItinerary(
   destination: string,
   startDate: string,
   endDate: string,
-  interests: string[]
+  _interests: string[]
 ): { days: ItineraryDay[]; stops: ItineraryStop[] } {
   const dates = dateRange(startDate, endDate);
 
@@ -102,17 +106,54 @@ export function createLocalStarterItinerary(
     notes: null,
   }));
 
-  // No fake or canned dummy stops. Real stops are generated on-demand by live Gemini/Groq LLMs.
   const stops: ItineraryStop[] = [];
-
   return { days, stops };
 }
 
 export async function getTrips(userId?: string): Promise<Trip[]> {
   initializeDemoData();
   syncFromStorage();
+
+  const sb = getSupabaseBrowserClient();
+  const session = getActiveSession();
+  if (sb && session?.mode === 'supabase') {
+    try {
+      const { data } = await sb
+        .from('trips')
+        .select('*')
+        .eq('user_id', session.id)
+        .order('created_at', { ascending: false });
+
+      if (Array.isArray(data)) {
+        data.forEach((row) => {
+          const trip: Trip = {
+            id: row.id,
+            user_id: row.user_id,
+            destination: row.destination,
+            country: row.country,
+            start_date: row.start_date,
+            end_date: row.end_date,
+            travelers: Number(row.travelers),
+            budget: Number(row.budget),
+            currency: row.currency,
+            interests: row.interests || [],
+            dietary: row.dietary || null,
+            accessibility: row.accessibility || null,
+            cover_image: row.cover_image || null,
+            status: row.status,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+          };
+          memoryTrips.set(trip.id, trip);
+        });
+        persistAll();
+      }
+    } catch {
+      // Fallback to local
+    }
+  }
+
   const all = Array.from(memoryTrips.values());
-  // Sort descending by created_at so the latest trip always comes first!
   all.sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
   if (!userId) return all;
   return all.filter((t) => t.user_id === userId);
@@ -122,22 +163,22 @@ export async function getTripById(tripId: string): Promise<Trip | null> {
   initializeDemoData();
   syncFromStorage();
 
-  let found: Trip | null = null;
-  if (memoryTrips.has(tripId)) {
-    found = memoryTrips.get(tripId)!;
-  } else {
-    // Direct check in localStorage if memory misses
-    const storage = getStorage();
-    if (storage) {
+  let found: Trip | null = memoryTrips.get(tripId) || null;
+
+  if (!found) {
+    const sb = getSupabaseBrowserClient();
+    const session = getActiveSession();
+    if (sb && session?.mode === 'supabase') {
       try {
-        const tripsRaw = storage.getItem(STORAGE_KEY_TRIPS);
-        if (tripsRaw) {
-          const tripsArr: Trip[] = JSON.parse(tripsRaw);
-          const match = tripsArr.find((t) => t.id === tripId);
-          if (match) {
-            memoryTrips.set(match.id, match);
-            found = match;
-          }
+        const { data } = await sb.from('trips').select('*').eq('id', tripId).maybeSingle();
+        if (data) {
+          found = {
+            ...data,
+            travelers: Number(data.travelers),
+            budget: Number(data.budget),
+          } as Trip;
+          memoryTrips.set(found.id, found);
+          persistAll();
         }
       } catch {}
     }
@@ -159,24 +200,55 @@ export async function createTrip(
   initializeDemoData();
   syncFromStorage();
 
+  const session = getActiveSession();
+  const sb = getSupabaseBrowserClient();
   const id = generateId();
   const now = new Date().toISOString();
+
   const trip: Trip = {
-    user_id: 'usr_me',
+    user_id: session?.id || 'usr_me',
     ...data,
     id,
     created_at: now,
     updated_at: now,
   };
 
-  memoryTrips.set(id, trip);
+  if (sb && session?.mode === 'supabase') {
+    try {
+      const { data: inserted, error } = await sb
+        .from('trips')
+        .insert({
+          id: trip.id,
+          user_id: session.id,
+          destination: trip.destination,
+          country: trip.country,
+          start_date: trip.start_date,
+          end_date: trip.end_date,
+          travelers: trip.travelers,
+          budget: trip.budget,
+          currency: trip.currency,
+          interests: trip.interests,
+          dietary: trip.dietary,
+          accessibility: trip.accessibility,
+          cover_image: trip.cover_image,
+          status: trip.status,
+        })
+        .select()
+        .single();
+      if (!error && inserted) {
+        trip.id = inserted.id;
+      }
+    } catch {}
+  }
+
+  memoryTrips.set(trip.id, trip);
 
   if (initialAIDays && initialAIDays.length > 0) {
-    await applyAIItinerary(id, initialAIDays, trip.currency);
+    await applyAIItinerary(trip.id, initialAIDays, trip.currency);
   } else {
-    const { days, stops } = createLocalStarterItinerary(id, trip.destination, trip.start_date, trip.end_date, trip.interests);
-    memoryDays.set(id, days);
-    memoryStops.set(id, stops);
+    const { days, stops } = createLocalStarterItinerary(trip.id, trip.destination, trip.start_date, trip.end_date, trip.interests);
+    memoryDays.set(trip.id, days);
+    memoryStops.set(trip.id, stops);
   }
 
   persistAll();
@@ -195,9 +267,10 @@ export async function applyAIItinerary(
   aiDays: AIItineraryDay[],
   currency: string = 'INR'
 ): Promise<{ days: ItineraryDay[]; stops: ItineraryStop[] }> {
-  // NOTE: Do not clear memoryTrips here!
   const days: ItineraryDay[] = [];
   const stops: ItineraryStop[] = [];
+  const session = getActiveSession();
+  const sb = getSupabaseBrowserClient();
 
   aiDays.forEach((aiDay, dayIndex) => {
     const dayId = generateId();
@@ -239,6 +312,23 @@ export async function applyAIItinerary(
   memoryStops.set(tripId, stops);
   persistAll();
 
+  if (sb && session?.mode === 'supabase') {
+    try {
+      await sb.from('itinerary_stops').delete().eq('trip_id', tripId).eq('user_id', session.id);
+      await sb.from('itinerary_days').delete().eq('trip_id', tripId).eq('user_id', session.id);
+      if (days.length > 0) {
+        await sb.from('itinerary_days').insert(
+          days.map((d) => ({ ...d, user_id: session.id }))
+        );
+      }
+      if (stops.length > 0) {
+        await sb.from('itinerary_stops').insert(
+          stops.map((s) => ({ ...s, user_id: session.id }))
+        );
+      }
+    } catch {}
+  }
+
   return { days, stops };
 }
 
@@ -248,10 +338,33 @@ export async function getTripItinerary(tripId: string): Promise<{
 }> {
   initializeDemoData();
   syncFromStorage();
-  return {
-    days: memoryDays.get(tripId) ?? [],
-    stops: memoryStops.get(tripId) ?? [],
-  };
+
+  const localDays = memoryDays.get(tripId) ?? [];
+  const localStops = memoryStops.get(tripId) ?? [];
+
+  if (localDays.length === 0) {
+    const sb = getSupabaseBrowserClient();
+    const session = getActiveSession();
+    if (sb && session?.mode === 'supabase') {
+      try {
+        const [{ data: daysData }, { data: stopsData }] = await Promise.all([
+          sb.from('itinerary_days').select('*').eq('trip_id', tripId).order('day_number', { ascending: true }),
+          sb.from('itinerary_stops').select('*').eq('trip_id', tripId).order('sort_order', { ascending: true }),
+        ]);
+        if (Array.isArray(daysData) && daysData.length > 0) {
+          memoryDays.set(tripId, daysData as ItineraryDay[]);
+          memoryStops.set(tripId, (stopsData || []) as ItineraryStop[]);
+          persistAll();
+          return {
+            days: daysData as ItineraryDay[],
+            stops: (stopsData || []) as ItineraryStop[],
+          };
+        }
+      } catch {}
+    }
+  }
+
+  return { days: localDays, stops: localStops };
 }
 
 export async function addItineraryStop(
@@ -271,6 +384,13 @@ export async function addItineraryStop(
   tripStops.push(newStop);
   memoryStops.set(stop.trip_id, tripStops);
   persistAll();
+
+  const sb = getSupabaseBrowserClient();
+  const session = getActiveSession();
+  if (sb && session?.mode === 'supabase') {
+    await sb.from('itinerary_stops').insert({ ...newStop, user_id: session.id }).then(() => {});
+  }
+
   return newStop;
 }
 
@@ -282,6 +402,18 @@ export async function toggleStopCompleted(arg1: string, arg2?: string): Promise<
   if (!stop) return false;
   stop.is_completed = !stop.is_completed;
   persistAll();
+
+  const sb = getSupabaseBrowserClient();
+  const session = getActiveSession();
+  if (sb && session?.mode === 'supabase') {
+    await sb
+      .from('itinerary_stops')
+      .update({ is_completed: stop.is_completed })
+      .eq('id', stop.id)
+      .eq('user_id', session.id)
+      .then(() => {});
+  }
+
   return stop.is_completed;
 }
 
@@ -292,5 +424,49 @@ export async function deleteTrip(tripId: string): Promise<boolean> {
   memoryDays.delete(tripId);
   memoryStops.delete(tripId);
   persistAll();
+
+  const sb = getSupabaseBrowserClient();
+  const session = getActiveSession();
+  if (sb && session?.mode === 'supabase') {
+    await sb.from('trips').delete().eq('id', tripId).eq('user_id', session.id).then(() => {});
+  }
+
   return existed;
+}
+
+export function exportWorkspaceSnapshot(): string {
+  if (typeof window === 'undefined') return '{}';
+  const payload = {
+    exportedAt: new Date().toISOString(),
+    version: '2.0',
+    trips: JSON.parse(localStorage.getItem(STORAGE_KEY_TRIPS) || '[]'),
+    days: JSON.parse(localStorage.getItem(STORAGE_KEY_DAYS) || '{}'),
+    stops: JSON.parse(localStorage.getItem(STORAGE_KEY_STOPS) || '{}'),
+    expenses: JSON.parse(localStorage.getItem('safar_expenses_v1') || '[]'),
+    bookings: JSON.parse(localStorage.getItem('safar_user_bookings') || '[]'),
+    wallets: JSON.parse(localStorage.getItem('safar_wallets_v2') || '{}'),
+    walletTxns: JSON.parse(localStorage.getItem('safar_wallet_txns_v2') || '{}'),
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+export function importWorkspaceSnapshot(jsonRaw: string): { importedTrips: number } {
+  if (typeof window === 'undefined') throw new Error('Browser environment required.');
+  const parsed = JSON.parse(jsonRaw);
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.trips)) {
+    throw new Error('Invalid Safar AI backup file format.');
+  }
+  localStorage.setItem(STORAGE_KEY_TRIPS, JSON.stringify(parsed.trips || []));
+  localStorage.setItem(STORAGE_KEY_DAYS, JSON.stringify(parsed.days || {}));
+  localStorage.setItem(STORAGE_KEY_STOPS, JSON.stringify(parsed.stops || {}));
+  if (Array.isArray(parsed.expenses)) localStorage.setItem('safar_expenses_v1', JSON.stringify(parsed.expenses));
+  if (Array.isArray(parsed.bookings)) localStorage.setItem('safar_user_bookings', JSON.stringify(parsed.bookings));
+  if (parsed.wallets) localStorage.setItem('safar_wallets_v2', JSON.stringify(parsed.wallets));
+  if (parsed.walletTxns) localStorage.setItem('safar_wallet_txns_v2', JSON.stringify(parsed.walletTxns));
+
+  memoryTrips.clear();
+  memoryDays.clear();
+  memoryStops.clear();
+  syncFromStorage();
+  return { importedTrips: parsed.trips.length };
 }

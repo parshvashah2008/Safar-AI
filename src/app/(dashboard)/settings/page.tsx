@@ -4,20 +4,25 @@ import { useEffect, useState } from 'react';
 import {
   ArrowRightLeft,
   CheckCircle2,
+  Cloud,
   Cpu,
+  Database,
   Download,
   Eye,
   EyeOff,
   Globe2,
   Key,
   Layers,
+  LogOut,
   Save,
-  Settings2,
+  Server,
   ShieldCheck,
   Sparkles,
   Sun,
   Trash2,
+  Upload,
 } from 'lucide-react';
+import Link from 'next/link';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ThemeSegmentedSwitch, ThemeToggle } from '@/components/layout/theme-toggle';
@@ -27,7 +32,10 @@ import {
   convertCurrency,
   formatCurrencyAmount,
 } from '@/lib/services/currency-service';
-import { emitCurrencyChange } from '@/lib/services/sync-bus';
+import { emitCurrencyChange, emitTripChange } from '@/lib/services/sync-bus';
+import { exportWorkspaceSnapshot, importWorkspaceSnapshot } from '@/lib/services/trip-service';
+import { getSupabaseConfig, resetSupabaseClientCache } from '@/lib/supabase/client';
+import { getActiveSession, signOutSession, type SafarUserSession } from '@/lib/auth/session';
 
 export default function SettingsPage() {
   // API Keys state
@@ -49,12 +57,24 @@ export default function SettingsPage() {
   // Status feedback
   const [notice, setNotice] = useState('');
 
+  // Cloud Database, Backend & Session state
+  const [supabaseUrl, setSupabaseUrl] = useState('');
+  const [supabaseAnonKey, setSupabaseAnonKey] = useState('');
+  const [backendUrl, setBackendUrl] = useState('');
+  const [session, setSession] = useState<SafarUserSession | null>(null);
+  const [cloudActive, setCloudActive] = useState(false);
+
   useEffect(() => {
     if (typeof window !== 'undefined') {
       setGeminiKey(localStorage.getItem('safar_gemini_api_key') || '');
       setOpenAiKey(localStorage.getItem('safar_openai_api_key') || '');
       setAnthropicKey(localStorage.getItem('safar_anthropic_api_key') || '');
       setGroqKey(localStorage.getItem('safar_groq_api_key') || '');
+      setSupabaseUrl(localStorage.getItem('safar_supabase_url') || '');
+      setSupabaseAnonKey(localStorage.getItem('safar_supabase_anon_key') || '');
+      setBackendUrl(localStorage.getItem('safar_backend_url') || '');
+      setSession(getActiveSession());
+      setCloudActive(getSupabaseConfig().isConfigured);
       const savedCurr = localStorage.getItem('safar_default_currency');
       if (savedCurr && SUPPORTED_CURRENCIES[savedCurr]) {
         setCurrency(savedCurr);
@@ -69,6 +89,33 @@ export default function SettingsPage() {
       setIsRatesLive(res.isLive);
     });
   }, []);
+
+  const handleSaveInfrastructure = () => {
+    if (typeof window === 'undefined') return;
+    if (supabaseUrl.trim() && supabaseAnonKey.trim()) {
+      localStorage.setItem('safar_supabase_url', supabaseUrl.trim());
+      localStorage.setItem('safar_supabase_anon_key', supabaseAnonKey.trim());
+    } else {
+      localStorage.removeItem('safar_supabase_url');
+      localStorage.removeItem('safar_supabase_anon_key');
+    }
+    if (backendUrl.trim()) {
+      localStorage.setItem('safar_backend_url', backendUrl.trim().replace(/\/$/, ''));
+    } else {
+      localStorage.removeItem('safar_backend_url');
+    }
+    resetSupabaseClientCache();
+    setCloudActive(getSupabaseConfig().isConfigured);
+    setNotice('Cloud database & API backend endpoints updated.');
+    setTimeout(() => setNotice(''), 4000);
+  };
+
+  const handleSignOut = async () => {
+    await signOutSession();
+    setSession(null);
+    setNotice('Signed out cleanly from active session.');
+    setTimeout(() => setNotice(''), 3000);
+  };
 
   const handleSaveKey = (provider: 'gemini' | 'openai' | 'anthropic' | 'groq', val: string) => {
     if (typeof window === 'undefined') return;
@@ -109,20 +156,32 @@ export default function SettingsPage() {
   };
 
   const handleExport = () => {
-    const data = {
-      exportedAt: new Date().toISOString(),
-      platform: 'SAFAR AI v1.0.0',
-      currency,
-    };
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const jsonSnapshot = exportWorkspaceSnapshot();
+    const blob = new Blob([jsonSnapshot], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `safar-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `safar-workspace-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    setNotice('Data export generated.');
-    setTimeout(() => setNotice(''), 3000);
+    setNotice('Full workspace backup (Trips, Budgets, Wallets, Passes) exported.');
+    setTimeout(() => setNotice(''), 3500);
+  };
+
+  const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const content = await file.text();
+      const { importedTrips } = importWorkspaceSnapshot(content);
+      emitTripChange();
+      setNotice(`Restored ${importedTrips} trip(s) and workspace ledgers from backup.`);
+    } catch (err: unknown) {
+      setNotice(err instanceof Error ? err.message : 'Failed to import backup file.');
+    } finally {
+      e.target.value = '';
+      setTimeout(() => setNotice(''), 4000);
+    }
   };
 
   const convertedResult = convertCurrency(Number(calcAmount) || 0, calcFrom, calcTo, rates);
@@ -178,8 +237,8 @@ export default function SettingsPage() {
                   ACTIVE (CUSTOM KEY)
                 </span>
               ) : (
-                <span className="text-[10px] font-mono text-emerald-700 dark:text-emerald-300 bg-emerald-100/70 dark:bg-emerald-950 px-2 py-0.5 rounded font-semibold">
-                  ACTIVE (BUILT-IN ENGINE)
+                <span className="text-[10px] font-mono text-ink-500 dark:text-[#74877e] bg-ivory-200 dark:bg-[#1c2c23] px-2 py-0.5 rounded font-semibold">
+                  OPTIONAL (BYOK)
                 </span>
               )}
             </div>
@@ -309,8 +368,8 @@ export default function SettingsPage() {
                   ACTIVE (CUSTOM KEY)
                 </span>
               ) : (
-                <span className="text-[10px] font-mono text-emerald-700 dark:text-emerald-300 bg-emerald-100/70 dark:bg-emerald-950 px-2 py-0.5 rounded font-semibold">
-                  ACTIVE (BUILT-IN ENGINE)
+                <span className="text-[10px] font-mono text-ink-500 dark:text-[#74877e] bg-ivory-200 dark:bg-[#1c2c23] px-2 py-0.5 rounded font-semibold">
+                  OPTIONAL (BYOK)
                 </span>
               )}
             </div>
@@ -473,21 +532,116 @@ export default function SettingsPage() {
         </div>
       </div>
 
+      {/* Cloud Database, Auth & Backend Infrastructure */}
+      <div className="rounded-2xl border border-ivory-300 dark:border-[#1e2e26] bg-white dark:bg-[#121c17] p-6 sm:p-8 shadow-card space-y-6 transition-colors">
+        <div className="flex items-center justify-between border-b border-ivory-200 dark:border-[#1e2e26] pb-3 text-ink dark:text-[#edf2ee]">
+          <div className="flex items-center gap-2">
+            <Database className="h-4 w-4 text-teal-600 dark:text-emerald-400" />
+            <h3 className="font-editorial text-lg font-medium">Cloud Database & Scalable Backend Sync</h3>
+          </div>
+          <span className="font-mono text-[9px] uppercase font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 px-2.5 py-0.5 rounded-md border border-emerald-200/60 dark:border-emerald-800/40">
+            {cloudActive ? 'POSTGRES CLOUD CONNECTED' : 'LOCAL VAULT PERSISTENCE'}
+          </span>
+        </div>
+
+        {/* Account Status Strip */}
+        <div className="rounded-xl border border-ivory-200 dark:border-[#22352b] bg-[#faf9f6] dark:bg-[#15221b] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <div className="text-xs font-bold text-[#111a16] dark:text-[#edf2ee] flex items-center gap-2">
+              <Cloud className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span>{session ? `${session.fullName} (${session.email})` : 'Guest Local Session'}</span>
+            </div>
+            <p className="text-[11px] text-ink-400 dark:text-[#8ca397]">
+              {session
+                ? `Authenticated via ${session.mode === 'supabase' ? 'Supabase Cloud Auth' : 'PBKDF2 Salted Local Vault'}`
+                : 'Sign in or create an account to protect your workspace.'}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            {session ? (
+              <Button onClick={handleSignOut} variant="outline" size="sm" className="h-8 text-xs gap-1.5">
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Sign Out</span>
+              </Button>
+            ) : (
+              <Link href="/login">
+                <Button size="sm" className="h-8 text-xs bg-[#0d5c48] hover:bg-[#094032] text-white">
+                  Sign In / Register
+                </Button>
+              </Link>
+            )}
+          </div>
+        </div>
+
+        {/* Supabase + Backend Endpoints */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="space-y-1.5">
+            <label className="text-[10px] font-mono uppercase text-ink-400 dark:text-[#8ca397] block">
+              Supabase Project URL (PostgreSQL + RLS)
+            </label>
+            <Input
+              type="url"
+              placeholder="https://your-project.supabase.co"
+              value={supabaseUrl}
+              onChange={(e) => setSupabaseUrl(e.target.value)}
+              className="font-mono text-xs bg-white dark:bg-[#0c1410]"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label className="text-[10px] font-mono uppercase text-ink-400 dark:text-[#8ca397] block">
+              Supabase Anon Public Key
+            </label>
+            <Input
+              type="password"
+              placeholder="eyJhbGciOiJI..."
+              value={supabaseAnonKey}
+              onChange={(e) => setSupabaseAnonKey(e.target.value)}
+              className="font-mono text-xs bg-white dark:bg-[#0c1410]"
+            />
+          </div>
+          <div className="md:col-span-2 space-y-1.5">
+            <label className="text-[10px] font-mono uppercase text-ink-400 dark:text-[#8ca397] flex items-center gap-1.5">
+              <Server className="w-3 h-3" />
+              <span>Dedicated Real-Time API Backend URL (Optional Production Microservice)</span>
+            </label>
+            <Input
+              type="url"
+              placeholder="http://localhost:4000 or https://api.yoursafar.com"
+              value={backendUrl}
+              onChange={(e) => setBackendUrl(e.target.value)}
+              className="font-mono text-xs bg-white dark:bg-[#0c1410]"
+            />
+          </div>
+        </div>
+
+        <Button onClick={handleSaveInfrastructure} size="sm" className="gap-1.5 text-xs bg-[#0d5c48] hover:bg-[#094032] text-white">
+          <Save className="h-3.5 w-3.5" />
+          <span>Save Cloud & Backend Configuration</span>
+        </Button>
+      </div>
+
       {/* Backup & Data Privacy */}
       <div className="rounded-2xl border border-ivory-300 dark:border-[#1e2e26] bg-white dark:bg-[#121c17] p-6 sm:p-8 shadow-card space-y-4 transition-colors">
         <div className="flex items-center gap-2 border-b border-ivory-200 dark:border-[#1e2e26] pb-3 text-ink dark:text-[#edf2ee]">
           <ShieldCheck className="h-4 w-4 text-teal-600 dark:text-emerald-400" />
-          <h3 className="font-editorial text-lg font-medium">Data Privacy & Portability</h3>
+          <h3 className="font-editorial text-lg font-medium">Data Privacy & Full Workspace Portability</h3>
         </div>
 
         <p className="text-xs text-ink-400 dark:text-[#8ca397] leading-relaxed max-w-xl">
-          Safar AI respects your travel privacy. You can download an encrypted snapshot of all your trips, planned budgets, and wallet transactions at any time.
+          Download or restore a complete portable snapshot of all your trips, day-by-day itineraries, expenses, wallet ledgers, and confirmed travel passes.
         </p>
 
-        <Button onClick={handleExport} variant="secondary" size="sm" className="gap-2 text-xs">
-          <Download className="h-4 w-4" />
-          <span>Export Local Travel Backup (.JSON)</span>
-        </Button>
+        <div className="flex flex-wrap items-center gap-3">
+          <Button onClick={handleExport} variant="secondary" size="sm" className="gap-2 text-xs">
+            <Download className="h-4 w-4" />
+            <span>Export Full Workspace (.JSON)</span>
+          </Button>
+          <label className="inline-flex items-center gap-2 px-3.5 h-8 rounded-md border border-ivory-300 dark:border-[#2b3e33] bg-white dark:bg-[#15221b] hover:bg-ivory-100 dark:hover:bg-[#1c2e24] text-xs font-medium cursor-pointer transition-colors">
+            <Upload className="h-3.5 w-3.5 text-teal-600 dark:text-emerald-400" />
+            <span>Restore from Backup (.JSON)</span>
+            <input type="file" accept="application/json,.json" onChange={handleImport} className="hidden" />
+          </label>
+        </div>
       </div>
     </div>
   );

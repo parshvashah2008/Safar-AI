@@ -107,31 +107,50 @@ const DESTINATION_SUGGESTIONS: Record<string, { name: string; country: string }>
 function PlannerContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const stored = getStoredActiveSearch();
-  const initialDest = searchParams?.get('destination') || stored.destination || '';
-  const initialOrigin = searchParams?.get('origin') || stored.origin || '';
+  const paramDest = searchParams?.get('destination') || '';
+  const paramOrigin = searchParams?.get('origin') || '';
   const paramTravelersRaw = searchParams?.get('travelers');
-  const cleanTravelers = paramTravelersRaw ? Number(paramTravelersRaw.replace(/^0+(?=\d)/, '')) : NaN;
-  const initialTravelers = !isNaN(cleanTravelers) && cleanTravelers > 0 ? cleanTravelers : (stored.travelers || 2);
+  const cleanTravelers = paramTravelersRaw ? Number(paramTravelersRaw.replace(/^0+/, '')) : NaN;
+  const initialTravelers = !isNaN(cleanTravelers) && cleanTravelers > 0 ? cleanTravelers : 2;
 
   const paramBudgetRaw = searchParams?.get('budget');
   const cleanBudget = paramBudgetRaw ? Number(paramBudgetRaw.replace(/^0+/, '')) : NaN;
-  const initialRawBudget = !isNaN(cleanBudget) && cleanBudget > 0 ? cleanBudget : (stored.budget || 40000);
+  const initialRawBudget = !isNaN(cleanBudget) && cleanBudget > 0 ? cleanBudget : 40000;
   const initialBudget = (initialRawBudget >= 1000000 || initialRawBudget === 4000000 || initialRawBudget === 40000000) ? 40000 : initialRawBudget;
 
   const [form, setForm] = useState({
-    origin: initialOrigin,
-    destination: initialDest,
-    startDate: '2026-11-20',
-    endDate: '2026-11-24',
+    origin: paramOrigin || 'Mumbai',
+    destination: paramDest,
+    startDate: '2026-12-10',
+    endDate: '2026-12-14',
     travelers: initialTravelers,
     budget: initialBudget,
     currency: 'INR',
-    transportMode: ((stored.transportMode || 'any') as TransportMode),
+    transportMode: 'any' as TransportMode,
     interests: ['Heritage & Architecture', 'Local Food & Markets'],
     dietary: '',
     accessibility: '',
   });
+
+  // Hydrate from stored active search after mount (zero hydration mismatch)
+  useEffect(() => {
+    const stored = getStoredActiveSearch();
+    const d1 = new Date();
+    d1.setDate(d1.getDate() + 3);
+    const d2 = new Date();
+    d2.setDate(d2.getDate() + 7);
+    setForm((prev) => ({
+      ...prev,
+      origin: paramOrigin || stored.origin || prev.origin,
+      destination: paramDest || stored.destination || prev.destination,
+      travelers: !isNaN(cleanTravelers) && cleanTravelers > 0 ? cleanTravelers : (stored.travelers || prev.travelers),
+      budget: !isNaN(cleanBudget) && cleanBudget > 0 ? initialBudget : (stored.budget && stored.budget < 1000000 ? stored.budget : prev.budget),
+      transportMode: (stored.transportMode || prev.transportMode) as TransportMode,
+      startDate: d1.toISOString().split('T')[0],
+      endDate: d2.toISOString().split('T')[0],
+    }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Keep active search in sync
   useEffect(() => {

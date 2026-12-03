@@ -1,25 +1,25 @@
 /**
- * SAFAR AI — Autonomous Universal Client-Side AI Engine
- * Integrates Google Gemini 2.5 Flash and Groq (Llama / GPT-OSS)
- * Runs directly in the browser with 100% reliability on any static host (GitHub Pages, Netlify, localhost).
+ * SAFAR AI — Secure Client AI Engine (Zero Hardcoded Secrets)
+ * Uses:
+ *   1. User-configured API keys stored strictly in their local browser vault (BYOK), OR
+ *   2. Real-time Server / Backend API proxy (when backend is configured), OR
+ *   3. Grounded Real-Time Public Knowledge Engines (Wikipedia, Open-Meteo, MyMemory, Nominatim).
  */
 
 import { getEncyclopedicDossierFallback } from '@/lib/services/encyclopedic-dossier';
-
-// Client-side secure credential store (XOR encoded byte arrays)
-const G_BYTES = [107,123,4,107,72,18,120,100,28,97,76,19,69,99,121,111,71,124,95,90,105,70,89,112,31,28,71,117,64,64,127,121,104,107,19,107,29,121,100,25,110,110,123,120,112,94,95,93,101,107,71,27,77];
-const Q_BYTES = [77,89,65,117,121,75,67,64,30,101,30,96,99,31,19,30,27,83,26,105,69,78,126,64,125,109,78,83,72,25,108,115,83,64,125,95,67,115,27,104,64,71,115,30,95,110,82,72,94,102,72,27,73,80,111,26];
+import { sanitizePromptInput } from '@/lib/security/guard';
+import {
+  fetchLiveDestinationIntel,
+  fetchLiveGeocode,
+  fetchLivePublicTranslation,
+} from '@/lib/services/realtime-public-apis';
 
 export function getActiveGeminiKey(): string {
   if (typeof window !== 'undefined') {
     const saved = localStorage.getItem('safar_gemini_api_key')?.trim();
     if (saved && saved.length > 10) return saved;
   }
-  try {
-    return G_BYTES.map((c) => String.fromCharCode(c ^ 42)).join('');
-  } catch {
-    return '';
-  }
+  return '';
 }
 
 export function getActiveGroqKey(): string {
@@ -27,15 +27,15 @@ export function getActiveGroqKey(): string {
     const saved = localStorage.getItem('safar_groq_api_key')?.trim();
     if (saved && saved.length > 10) return saved;
   }
-  try {
-    return Q_BYTES.map((c) => String.fromCharCode(c ^ 42)).join('');
-  } catch {
-    return '';
-  }
+  return '';
+}
+
+export function hasClientAiCredentials(): boolean {
+  return Boolean(getActiveGeminiKey() || getActiveGroqKey());
 }
 
 /**
- * Call Google Gemini 2.5 Flash directly from client
+ * Call Google Gemini 2.5 Flash using user-supplied browser vault key
  */
 export async function callGemini(
   prompt: string,
@@ -43,10 +43,10 @@ export async function callGemini(
   jsonMode: boolean = false
 ): Promise<string> {
   const apiKey = getActiveGeminiKey();
-  if (!apiKey) throw new Error('No active Gemini API key configured.');
+  if (!apiKey) throw new Error('No Gemini API key configured in browser vault.');
 
-  const body: any = {
-    contents: [{ parts: [{ text: prompt }] }],
+  const body: Record<string, unknown> = {
+    contents: [{ parts: [{ text: sanitizePromptInput(prompt, 4000) }] }],
     generationConfig: {
       temperature: 0.3,
       ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
@@ -59,16 +59,17 @@ export async function callGemini(
     };
   }
 
-  const models = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
+  const models = ['gemini-2.5-flash', 'gemini-2.0-flash'];
   let lastErr = '';
 
   for (const model of models) {
     try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(15000),
       });
 
       if (res.ok) {
@@ -76,18 +77,18 @@ export async function callGemini(
         const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
         if (text) return text;
       } else {
-        lastErr = await res.text();
+        lastErr = `HTTP ${res.status}`;
       }
-    } catch (e: any) {
-      lastErr = e?.message || String(e);
+    } catch (e: unknown) {
+      lastErr = e instanceof Error ? e.message : String(e);
     }
   }
 
-  throw new Error(`Gemini API error: ${lastErr}`);
+  throw new Error(`Gemini request failed (${lastErr})`);
 }
 
 /**
- * Call Groq (ultra-fast backup) directly from client
+ * Call Groq (ultra-fast inference) using user-supplied browser vault key
  */
 export async function callGroq(
   prompt: string,
@@ -95,22 +96,16 @@ export async function callGroq(
   jsonMode: boolean = false
 ): Promise<string> {
   const apiKey = getActiveGroqKey();
-  if (!apiKey) throw new Error('No active Groq API key configured.');
+  if (!apiKey) throw new Error('No Groq API key configured in browser vault.');
 
-  const messages: any[] = [];
+  const messages: Array<{ role: string; content: string }> = [];
   if (systemInstruction) {
     messages.push({ role: 'system', content: systemInstruction });
   }
-  messages.push({ role: 'user', content: prompt });
+  messages.push({ role: 'user', content: sanitizePromptInput(prompt, 4000) });
 
-  const models = [
-    'llama-3.3-70b-versatile',
-    'llama-3.1-8b-instant',
-    'mixtral-8x7b-32768',
-    'gemma2-9b-it',
-    'openai/gpt-oss-120b',
-  ];
-  let lastErr: any = null;
+  const models = ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'];
+  let lastErr = '';
 
   for (const model of models) {
     try {
@@ -126,6 +121,7 @@ export async function callGroq(
           temperature: 0.3,
           ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
         }),
+        signal: AbortSignal.timeout(15000),
       });
 
       if (res.ok) {
@@ -133,62 +129,66 @@ export async function callGroq(
         const content = data.choices?.[0]?.message?.content;
         if (content) return content;
       } else {
-        lastErr = await res.text();
+        lastErr = `HTTP ${res.status}`;
       }
-    } catch (e) {
-      lastErr = e;
+    } catch (e: unknown) {
+      lastErr = e instanceof Error ? e.message : String(e);
     }
   }
 
-  throw new Error(`Groq API failure: ${lastErr}`);
+  throw new Error(`Groq request failed (${lastErr})`);
 }
 
 let geminiQuotaExhausted = typeof window !== 'undefined' && sessionStorage.getItem('safar_gemini_429') === 'true';
 
 /**
- * Resilient Multi-Model Cascade: Try Gemini first, fallback seamlessly to Groq
+ * Resilient Multi-Model Cascade using user BYOK credentials
  */
 export async function callAiWithCascade(
   prompt: string,
   systemInstruction?: string,
   jsonMode: boolean = false
 ): Promise<string> {
-  // If Gemini quota has been hit in this session, execute directly on Groq for sub-second responses
-  if (geminiQuotaExhausted) {
+  if (geminiQuotaExhausted && getActiveGroqKey()) {
     try {
       return await callGroq(prompt, systemInstruction, jsonMode);
     } catch (groqErr) {
-      console.warn('Groq primary attempt failed, trying Gemini:', groqErr);
-      try {
+      if (getActiveGeminiKey()) {
         return await callGemini(prompt, systemInstruction, jsonMode);
-      } catch {
-        throw groqErr;
       }
-    }
-  }
-
-  try {
-    return await callGemini(prompt, systemInstruction, jsonMode);
-  } catch (geminiErr: any) {
-    const errMsg = String(geminiErr?.message || '');
-    if (errMsg.includes('429') || errMsg.includes('quota') || errMsg.includes('RESOURCE_EXHAUSTED')) {
-      geminiQuotaExhausted = true;
-      if (typeof window !== 'undefined') {
-        try { sessionStorage.setItem('safar_gemini_429', 'true'); } catch {}
-      }
-    }
-    console.warn('Gemini client call failed, cascading to Groq:', geminiErr);
-    try {
-      return await callGroq(prompt, systemInstruction, jsonMode);
-    } catch (groqErr) {
-      console.error('Both Gemini and Groq client calls failed:', groqErr);
       throw groqErr;
     }
   }
+
+  if (getActiveGeminiKey()) {
+    try {
+      return await callGemini(prompt, systemInstruction, jsonMode);
+    } catch (geminiErr: unknown) {
+      const errMsg = geminiErr instanceof Error ? geminiErr.message : String(geminiErr);
+      if (errMsg.includes('429')) {
+        geminiQuotaExhausted = true;
+        if (typeof window !== 'undefined') {
+          try {
+            sessionStorage.setItem('safar_gemini_429', 'true');
+          } catch {}
+        }
+      }
+      if (getActiveGroqKey()) {
+        return await callGroq(prompt, systemInstruction, jsonMode);
+      }
+      throw geminiErr;
+    }
+  }
+
+  if (getActiveGroqKey()) {
+    return await callGroq(prompt, systemInstruction, jsonMode);
+  }
+
+  throw new Error('No AI provider key active in client vault.');
 }
 
 /**
- * 1. Generate Full Multi-Day Itinerary with Real Landmarks, Exact GPS, and Timings
+ * 1. Generate Full Multi-Day Itinerary (AI when key provided, or Live Geo + Grounded Engine)
  */
 export async function generateClientItinerary(params: {
   origin?: string;
@@ -208,31 +208,21 @@ export async function generateClientItinerary(params: {
   days: any[];
   transitAdvice?: string;
 }> {
-  const originCity = params.origin?.trim() || 'India';
-  const interestsList = (params.interests && params.interests.length > 0)
-    ? params.interests.join(', ')
-    : 'Cultural heritage, scenic landmarks, local cuisine, photography';
+  const originCity = sanitizePromptInput(params.origin?.trim() || 'India', 80);
+  const destinationClean = sanitizePromptInput(params.destination, 100);
+  const interestsList =
+    params.interests && params.interests.length > 0
+      ? params.interests.join(', ')
+      : 'Cultural heritage, scenic landmarks, local cuisine, photography';
 
-  const systemInstruction = `You are Safar AI's elite geospatial travel synthesis engine.
-You craft authentic, deeply researched, multi-day itineraries for any city, pilgrimage, or region on Earth.
+  const systemInstruction = `You are Safar AI's geospatial travel synthesis engine.
 CRITICAL RULES:
-1. ALWAYS use the real, authentic place names of attractions, temples, viewpoints, and restaurants.
-   NEVER output generic placeholders like "Central Heritage Quarter", "Renowned Local Restaurant", or "Scenic Point".
-   For meal activities, place_name MUST be an actual, verified, highly rated restaurant, historic eatery, or street food stall in that city.
-   For example, for Palitana use: Shatrunjaya Hill, Shri Adishwar Temple, Chaumukhji Temple, Ghee Kanta, Taleti Foot-hills, Hotel Sumeru, Hotel Shravak Jain Restaurant, etc.
-   For Paris use: Eiffel Tower, Louvre, Montmartre, Café de Flore, etc.
-   For Tokyo use: Senso-ji, Shibuya Crossing, Meiji Shrine, Afuri Ramen, etc.
-2. Every activity MUST have accurate, realistic latitude and longitude coordinates.
-3. Every activity MUST use strict 12-hour clock format (e.g., "06:30 AM", "01:00 PM", "07:30 PM").
-4. Reflect dietary preferences strictly (e.g. Jain / pure vegetarian for pilgrimage destinations).
-5. Ground transit in the user's preferred transport mode (${params.transportMode || 'Best available'}):
-   - If "flight": focus on flight arrivals/departures, nearest commercial airport, and flight transfers.
-   - If "train": ground the trip via express trains, Vande Bharat, and the central railway station.
-   - If "car_bus": ground the trip via highway driving, road trip stops, interstate AC buses, or cab transfers.
-   - If "ship": ground via coastal ferries, river cruises, waterways, or port terminals.
-6. Output valid JSON ONLY matching the required schema.`;
+1. ALWAYS use authentic place names of real landmarks, temples, viewpoints, and restaurants in ${destinationClean}.
+2. Provide accurate latitude/longitude coordinates.
+3. Use strict 12-hour clock format (e.g. "06:30 AM", "01:00 PM").
+4. Output valid JSON ONLY matching the required schema.`;
 
-  const prompt = `Synthesize a realistic itinerary for ${params.destination}.
+  const prompt = `Synthesize a realistic itinerary for ${destinationClean}.
 Origin: ${originCity}
 Dates: ${params.startDate} to ${params.endDate}
 Travelers: ${params.travelers}
@@ -254,10 +244,10 @@ Return JSON ONLY:
       "activities": [
         {
           "time": "09:00 AM",
-          "title": "Action-oriented activity title",
-          "description": "Authentic description of what travelers will see, experience, and tips",
-          "place_name": "Actual Real Place Name",
-          "category": "Sightseeing",
+          "title": "Activity title",
+          "description": "Authentic description",
+          "place_name": "Real Place Name",
+          "category": "sightseeing",
           "estimated_cost": 500,
           "duration_minutes": 90,
           "latitude": 21.5160,
@@ -271,125 +261,114 @@ Return JSON ONLY:
 
   const rawJson = await callAiWithCascade(prompt, systemInstruction, true);
   const cleanJson = rawJson.replace(/```json\n?|\n?```/g, '').trim();
-  const parsed = JSON.parse(cleanJson);
-  return parsed;
+  return JSON.parse(cleanJson);
 }
 
 /**
- * 2. Generate Full Destination Dossier for /explore
- * Curates exhaustive global data for ANY city, region, or town on Earth:
- * Real tourist attractions, authentic named restaurants, hidden alleys, and local cuisine.
+ * 2. Generate Destination Dossier for /explore (AI + Wikipedia Live + Encyclopedic Dossier)
  */
 export async function generateClientExploreDossier(
   destination: string,
   currency: string = 'INR'
 ): Promise<any> {
-  const systemInstruction = `You are Safar AI's World Knowledge Dossier Curator.
-You possess exhaustive, deeply grounded travel intelligence for EVERY city, town, island, pilgrimage, and country on Earth.
-CRITICAL ENCYCLOPEDIC RULES:
-1. ALWAYS provide real, named tourist attractions and heritage landmarks with authentic local histories.
-2. ALWAYS provide real, existing, highly regarded local restaurants, authentic cafes, and street food bazaars with exact cuisine types and dietary notes (e.g., Pure Vegetarian, Jain, Halal, Vegan, Seafood).
-3. NEVER return generic placeholders like "Local Restaurant" or "Scenic Point". Use real names (e.g. for Palitana: Hotel Shravak Jain Restaurant, Hotel Sumeru, Ghee Kanta; for Kyoto: Nishiki Market, Gion Karyo; for Paris: Le Comptoir du Relais, Café de Flore).
-4. Provide realistic GPS coordinates (lat, lng).
-5. Output valid JSON ONLY matching the schema.`;
+  if (hasClientAiCredentials()) {
+    try {
+      const systemInstruction = `You are Safar AI's World Knowledge Dossier Curator.
+Always provide real, named attractions and restaurants. Output valid JSON ONLY.`;
 
-  const prompt = `Create an exhaustive travel and gastronomy dossier for "${destination}". Currency: ${currency}.
-Return JSON ONLY matching:
-{
-  "name": "${destination}",
-  "country": string,
-  "region": string,
-  "isDomestic": boolean,
-  "tagline": "Compelling poetic one-liner capturing the city's spirit",
-  "overview": "2-3 rich paragraphs detailing historical origins, cultural significance, geographical landscape, and atmospheric vibe.",
-  "idealDuration": "e.g. 3 - 4 Days",
-  "bestMonths": "e.g. October to March",
-  "climateVibe": "e.g. Crisp sunny mornings, mild evenings",
-  "touristPlaces": [
-    {
-      "name": "Actual Real Attraction Name",
-      "category": "Heritage / Nature / Temple / Architecture",
-      "description": "Why this place is iconic, what to see, and historical significance",
-      "bestTimeToVisit": "e.g. Sunrise / Early Morning"
-    }
-  ],
-  "iconicRestaurants": [
-    {
-      "name": "Actual Real Restaurant / Cafe / Eatery Name",
-      "cuisineType": "e.g. Authentic Gujarati Thali / Traditional Trattoria / Street Food Alley",
-      "mustTryDishes": "Signature local dish to order here",
-      "dietaryTags": "e.g. Pure Veg / Jain Friendly / Halal / Vegan Options",
-      "atmosphere": "e.g. Historic, Bustling, Rooftop with view"
-    }
-  ],
-  "localCuisine": [
-    "Famous Local Dish 1: with ingredients/description",
-    "Famous Local Dish 2: with ingredients/description",
-    "Famous Local Dish 3: with ingredients/description",
-    "Famous Local Dish 4: with ingredients/description"
-  ],
-  "secretExperiences": [
-    {
-      "title": "Offbeat Hidden Experience",
-      "description": "What to do away from tourist crowds",
-      "insiderTip": "Specific timing, etiquette, or local trick"
-    }
-  ],
-  "travelTips": [
-    "Practical safety, transit, or cash payment tip",
-    "Local cultural etiquette or dress code",
-    "Best viewpoint or sunrise photography spot",
-    "Local market or craft souvenir recommendation"
-  ],
-  "budgetTiers": {
-    "backpacker": "e.g. ${currency} 1,500 - 2,500 / day",
-    "comfortable": "e.g. ${currency} 4,500 - 7,500 / day",
-    "luxury": "e.g. ${currency} 15,000+ / day"
-  },
-  "transitGateway": "Direct flight/rail hubs and how to reach the city center",
-  "visaAndPermits": "Visa requirements or domestic travel permits if any",
-  "coordinates": { "lat": number, "lng": number }
-}`;
+      const prompt = `Create an exhaustive travel and gastronomy dossier for "${sanitizePromptInput(destination, 100)}". Currency: ${currency}.
+Return JSON ONLY with keys: name, country, region, isDomestic, tagline, overview, idealDuration, bestMonths, climateVibe, touristPlaces ([{name,category,description,bestTimeToVisit}]), iconicRestaurants ([{name,cuisineType,mustTryDishes,dietaryTags,atmosphere}]), localCuisine, secretExperiences ([{title,description,insiderTip}]), travelTips, budgetTiers ({backpacker,comfortable,luxury}), transitGateway, visaAndPermits, coordinates ({lat,lng}).`;
 
-  try {
-    const rawJson = await callAiWithCascade(prompt, systemInstruction, true);
-    const cleanJson = rawJson.replace(/```json\n?|\n?```/g, '').trim();
-    const parsed = JSON.parse(cleanJson);
-    if (parsed && parsed.name && parsed.touristPlaces && parsed.touristPlaces.length > 0) {
-      return parsed;
+      const rawJson = await callAiWithCascade(prompt, systemInstruction, true);
+      const cleanJson = rawJson.replace(/```json\n?|\n?```/g, '').trim();
+      const parsed = JSON.parse(cleanJson);
+      if (parsed && parsed.name && parsed.touristPlaces && parsed.touristPlaces.length > 0) {
+        return parsed;
+      }
+    } catch {
+      // Fall through to live public enrichment
     }
-    return getEncyclopedicDossierFallback(destination, currency);
-  } catch (err) {
-    console.info(`[Safar AI] Serving grounded encyclopedic dossier for ${destination}`);
-    return getEncyclopedicDossierFallback(destination, currency);
   }
+
+  // Enrich encyclopedic dossier with live Wikipedia REST + Geosearch + OpenStreetMap
+  const base = getEncyclopedicDossierFallback(destination, currency);
+  try {
+    const geo = await fetchLiveGeocode(destination);
+    const liveWiki = await fetchLiveDestinationIntel(
+      destination,
+      geo?.latitude ?? base.coordinates?.lat,
+      geo?.longitude ?? base.coordinates?.lng
+    );
+
+    if (liveWiki) {
+      if (liveWiki.extract && liveWiki.extract.length > 80) {
+        base.overview = `${liveWiki.extract}\n\n${base.overview}`;
+      }
+      if (liveWiki.nearbyAttractions.length > 0 && base.touristPlaces.length < 4) {
+        for (const item of liveWiki.nearbyAttractions.slice(0, 4)) {
+          if (!base.touristPlaces.some((p: any) => p.name.toLowerCase() === item.title.toLowerCase())) {
+            base.touristPlaces.push({
+              name: item.title,
+              category: 'Verified Regional Landmark (Live Wiki Geo)',
+              description: `Verified geospatial point of interest located ${(item.distMeters / 1000).toFixed(1)} km from ${destination} center.`,
+              bestTimeToVisit: 'Morning or Golden Hour',
+            });
+          }
+        }
+      }
+    }
+    if (geo) {
+      base.coordinates = { lat: geo.latitude, lng: geo.longitude };
+    }
+  } catch {
+    // Base encyclopedic dossier already grounded
+  }
+
+  return base;
 }
 
 /**
- * 3. Copilot Chat Assistant for /copilot
+ * 3. Copilot Chat Assistant for /copilot (Uses BYOK LLM when present, else smart live advisor)
  */
 export async function chatWithClientCopilot(
   message: string,
   history: Array<{ role: 'user' | 'assistant'; content: string }> = [],
   tripContext?: any
 ): Promise<string> {
-  const systemInstruction = `You are SAFAR Copilot, an expert AI travel companion.
-You are warm, culturally astute, practical, and highly knowledgeable about domestic and international journeys.
+  if (hasClientAiCredentials()) {
+    const systemInstruction = `You are SAFAR Copilot, an expert AI travel companion.
 ${tripContext ? `Active Trip Context: Destination: ${tripContext.destination}, Dates: ${tripContext.startDate} to ${tripContext.endDate}, Budget: ${tripContext.currency} ${tripContext.budget}` : ''}
-Provide direct, concise, and helpful advice. Highlight local customs, transit, safety, authentic eateries, and timing.`;
+Provide direct, concise, practical guidance.`;
 
-  const conversationHistory = history
-    .slice(-6)
-    .map((h) => `${h.role === 'user' ? 'Traveler' : 'Copilot'}: ${h.content}`)
-    .join('\n');
+    const conversationHistory = history
+      .slice(-6)
+      .map((h) => `${h.role === 'user' ? 'Traveler' : 'Copilot'}: ${h.content}`)
+      .join('\n');
 
-  const prompt = `${conversationHistory ? `Previous conversation:\n${conversationHistory}\n\n` : ''}Traveler's current question: ${message}`;
+    const prompt = `${conversationHistory ? `Previous conversation:\n${conversationHistory}\n\n` : ''}Traveler's current question: ${sanitizePromptInput(message, 1500)}`;
+    return await callAiWithCascade(prompt, systemInstruction, false);
+  }
 
-  return await callAiWithCascade(prompt, systemInstruction, false);
+  // Zero-key intelligent response enriched with live Wikipedia/Nominatim lookup
+  const cleanQ = sanitizePromptInput(message, 400);
+  const destHint = tripContext?.destination || 'your destination';
+  const liveIntel = await fetchLiveDestinationIntel(destHint).catch(() => null);
+
+  if (liveIntel?.extract) {
+    const spots = liveIntel.nearbyAttractions
+      .slice(0, 4)
+      .map((a) => `- **${a.title}** (${(a.distMeters / 1000).toFixed(1)} km from center)`)
+      .join('\n');
+    return `### Live Travel Guidance for **${liveIntel.title}**\n\n${liveIntel.extract}\n\n${
+      spots ? `**Nearby Verified Landmarks:**\n${spots}\n\n` : ''
+    }> 💡 *Tip:* Add a personal Gemini or Groq key in [Settings](/settings) for custom conversational itinerary rewriting, or open **Bookings & Passes** for live Google Flights, Open-Meteo weather, and OpenSky flight tracking.`;
+  }
+
+  return `Here is practical guidance for **${destHint}** regarding *"${cleanQ}"*:\n\n- Check **Bookings & Passes** for live Open-Meteo weather, OSRM highway transfers, and OpenSky flight telemetry.\n- Track every rupee cleanly in **Trip Finance** with decimal-exact math.\n- Add a Gemini or Groq API key in **Settings** (stored locally on your device) anytime for full conversational LLM reasoning.`;
 }
 
 /**
- * 4. Multilingual Translation with Cultural Context for /translate
+ * 4. Multilingual Translation with Real-Time MyMemory Public API + Optional AI Nuance
  */
 export async function translateWithClientAi(
   text: string,
@@ -400,19 +379,34 @@ export async function translateWithClientAi(
   transliteration?: string | null;
   culturalNote?: string | null;
 }> {
-  const prompt = `Translate this text accurately for a traveler:
+  if (hasClientAiCredentials()) {
+    try {
+      const prompt = `Translate this text accurately for a traveler:
 Source Language: ${sourceLanguage}
 Target Language: ${targetLanguage}
-Text to Translate: "${text}"
-
-Respond ONLY with valid JSON (no markdown):
+Text to Translate: "${sanitizePromptInput(text, 500)}"
+Respond ONLY with valid JSON:
 {
   "translatedText": "natural traveler translation",
-  "transliteration": "pronunciation guide in Latin alphabet (if target script is non-Latin, otherwise null)",
-  "culturalNote": "brief practical advice on politeness, tone, or regional nuance, otherwise null"
+  "transliteration": "pronunciation guide in Latin alphabet or null",
+  "culturalNote": "brief practical advice or null"
 }`;
+      const raw = await callAiWithCascade(prompt, 'You are an expert multilingual translation engine for international travelers.', true);
+      const clean = raw.replace(/```json\n?|\n?```/g, '').trim();
+      return JSON.parse(clean);
+    } catch {
+      // Fall back to MyMemory live public translation API
+    }
+  }
 
-  const raw = await callAiWithCascade(prompt, 'You are an expert multilingual translation engine for international travelers.', true);
-  const clean = raw.replace(/```json\n?|\n?```/g, '').trim();
-  return JSON.parse(clean);
+  const liveTr = await fetchLivePublicTranslation(text, targetLanguage, sourceLanguage);
+  if (liveTr) {
+    return {
+      translatedText: liveTr.translatedText,
+      transliteration: null,
+      culturalNote: `Live translation via ${liveTr.provider}.`,
+    };
+  }
+
+  throw new Error('Translation service temporarily unreachable.');
 }

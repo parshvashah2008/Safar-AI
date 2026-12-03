@@ -66,20 +66,20 @@ import {
   formatCurrencyAmount,
 } from '@/lib/services/currency-service';
 import { formatTo12Hour, getCurrent12HourTime } from '@/lib/utils/time-format';
-import { SYNC_EVENTS, emitCurrencyChange, getStoredActiveSearch, useActiveSearch } from '@/lib/services/sync-bus';
+import { SYNC_EVENTS, emitCurrencyChange, getStoredActiveSearch } from '@/lib/services/sync-bus';
 import { isStaticHost } from '@/lib/config';
-import { fetchLiveWeather, fetchFlightTracker } from '@/lib/services/api-client';
+import { fetchLiveWeather, fetchFlightTracker, fetchLiveCorridorDrive, type LiveWeatherResult } from '@/lib/services/api-client';
+import { getSavedBookings, saveBookingPass, removeBookingPass } from '@/lib/services/passes-service';
 import type { Booking, BookingType, Trip } from '@/types';
 
 type SearchCategory = 'flight' | 'train' | 'car_bus' | 'ship' | 'hotel' | 'dining' | 'radar';
 
 function BookingsContent() {
   const searchParams = useSearchParams();
-  const stored = getStoredActiveSearch();
   const initialTripId = searchParams?.get('tripId') || '';
   const initialCategory = (searchParams?.get('category') as SearchCategory) || 'flight';
-  const initialOriginFromParam = searchParams?.get('origin') || stored.origin || '';
-  const initialDestFromParam = searchParams?.get('destination') || stored.destination || '';
+  const initialOriginFromParam = searchParams?.get('origin') || '';
+  const initialDestFromParam = searchParams?.get('destination') || '';
 
   const [trips, setTrips] = useState<Trip[]>([]);
   const [selectedTripId, setSelectedTripId] = useState<string>('');
@@ -87,19 +87,12 @@ function BookingsContent() {
   const [filter, setFilter] = useState<string>('all');
   const [showAdd, setShowAdd] = useState(false);
 
-  // Search Engine State
+  // Search Engine State (SSR-deterministic defaults to eliminate Hydration #418)
   const [activeCategory, setActiveCategory] = useState<SearchCategory>(initialCategory);
   const [searchOrigin, setSearchOrigin] = useState(initialOriginFromParam || 'Mumbai');
   const [searchDest, setSearchDest] = useState(initialDestFromParam || 'Mangalore');
-  const [searchDate, setSearchDate] = useState(() => {
-    if (typeof window !== 'undefined') {
-      const d = new Date();
-      d.setDate(d.getDate() + 1);
-      return d.toISOString().split('T')[0];
-    }
-    return '2026-11-30';
-  });
-  const [passengers, setPassengers] = useState<number>(stored.travelers || 1);
+  const [searchDate, setSearchDate] = useState('2026-12-05');
+  const [passengers, setPassengers] = useState<number>(1);
   const [cabinClass, setCabinClass] = useState<'economy' | 'premium_economy' | 'business' | 'first'>('economy');
   const [selectedCurrency, setSelectedCurrency] = useState<string>('INR');
   const [flightSort, setFlightSort] = useState<'cheapest' | 'fastest' | 'value'>('cheapest');
@@ -107,15 +100,9 @@ function BookingsContent() {
   const [nonStopOnly, setNonStopOnly] = useState<boolean>(false);
   const [expandedOfferId, setExpandedOfferId] = useState<string | null>(null);
 
-  // Live Weather for Destination
-  const [destWeather, setDestWeather] = useState<{
-    city: string;
-    temperature: number;
-    temperatureUnit: string;
-    condition: string;
-    icon: string;
-    isLive: boolean;
-  } | null>(null);
+  // Live Weather + OSRM Drive Corridor for Destination
+  const [destWeather, setDestWeather] = useState<LiveWeatherResult | null>(null);
+  const [liveDriveStats, setLiveDriveStats] = useState<{ distanceKm: number; durationFormatted: string; source: string } | null>(null);
 
   // Live Flight Radar & Tracking State
   const [trackerInput, setTrackerInput] = useState('6E-5382');
@@ -133,7 +120,8 @@ function BookingsContent() {
     if (!target) return;
     setIsTracking(true);
     try {
-      const data = await fetchFlightTracker(target);
+      const center = originProfile?.lat && originProfile?.lng ? { lat: originProfile.lat, lng: originProfile.lng } : undefined;
+      const data = await fetchFlightTracker(target, center);
       setTrackedData(data);
       setActiveCategory('radar');
     } catch (err) {
@@ -230,11 +218,18 @@ function BookingsContent() {
     return () => window.removeEventListener(SYNC_EVENTS.CURRENCY_CHANGED, handleCurrSync);
   }, []);
 
-  // Load Trips & Bookings
+  // Load Trips, Stored Search & Persistent Bookings (Hydration-safe)
   useEffect(() => {
     async function loadData() {
-      const allTrips = await getTrips();
+      const stored = getStoredActiveSearch();
+      const tom = new Date();
+      tom.setDate(tom.getDate() + 1);
+      const tomorrowStr = tom.toISOString().split('T')[0];
+
+      const [allTrips, userBookings] = await Promise.all([getTrips(), getSavedBookings()]);
       setTrips(allTrips);
+      setBookings(userBookings);
+      if (stored.travelers) setPassengers(stored.travelers);
 
       let activeId = initialTripId;
       if (!activeId && typeof window !== 'undefined') {
@@ -249,33 +244,30 @@ function BookingsContent() {
       setSelectedTripId(activeId);
 
       const activeTrip = allTrips.find((t) => t.id === activeId);
-      if (!initialDestFromParam && activeTrip) {
+      if (initialDestFromParam) {
+        setSearchDest(initialDestFromParam);
+        setSearchDate(tomorrowStr);
+      } else if (stored.destination) {
+        setSearchDest(stored.destination);
+        setSearchDate(tomorrowStr);
+      } else if (activeTrip) {
         setSearchDest(activeTrip.destination);
-        if (activeTrip.start_date) setSearchDate(activeTrip.start_date);
+        setSearchDate(activeTrip.start_date || tomorrowStr);
         if (activeTrip.currency && SUPPORTED_CURRENCIES[activeTrip.currency]) {
           setSelectedCurrency(activeTrip.currency);
         }
-      } else if (initialDestFromParam) {
-        setSearchDest(initialDestFromParam);
+      } else {
+        setSearchDate(tomorrowStr);
       }
 
       if (initialOriginFromParam) {
         setSearchOrigin(initialOriginFromParam);
+      } else if (stored.origin) {
+        setSearchOrigin(stored.origin);
       }
-
-      // Load bookings from storage
-      let userBookings: Booking[] = [];
-      if (typeof window !== 'undefined') {
-        try {
-          const raw = localStorage.getItem('safar_user_bookings');
-          if (raw) userBookings = JSON.parse(raw);
-        } catch {}
-      }
-      setBookings(userBookings);
     }
     loadData();
 
-    // Listen to real-time search sync from Home Page or /plan
     const handleSearchSync = (e: any) => {
       const p = e.detail;
       if (p?.origin) setSearchOrigin(p.origin);
@@ -312,46 +304,36 @@ function BookingsContent() {
     }
   };
 
-  const handleManualAdd = (e: React.FormEvent) => {
+  const handleManualAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || !selectedTripId) return;
+    if (!title.trim()) return;
 
-    const newBkg: Booking = {
-      id: `bkg-${Date.now()}`,
-      trip_id: selectedTripId,
-      user_id: 'usr-demo-01',
+    const saved = await saveBookingPass({
+      trip_id: selectedTripId || 'general-trip',
       type,
       provider: provider.trim() || 'Direct Provider',
-      provider_ref: code.trim() || null,
+      confirmation_code: code.trim() || null,
       title: title.trim(),
       status: 'confirmed',
-      amount: amount ? Number(amount) : null,
+      amount: amount ? Number(amount) : 0,
       currency: selectedCurrency,
-      check_in: checkIn ? `${checkIn}T12:00:00` : null,
-      check_out: null,
-      confirmation_code: code.trim() || null,
-      details: {},
-      cancellation_policy: null,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    };
+      booking_date: checkIn || searchDate,
+    });
 
-    saveBookingsState([newBkg, ...bookings]);
+    setBookings((prev) => [saved, ...prev]);
     setTitle('');
     setCode('');
     setProvider('');
     setAmount('');
     setCheckIn('');
     setShowAdd(false);
+    setSaveNotice(`Saved "${saved.title}" to your cloud/vault passes!`);
+    setTimeout(() => setSaveNotice(null), 3500);
   };
 
-  const saveBookingsState = (list: Booking[]) => {
-    setBookings(list);
-    if (typeof window !== 'undefined') {
-      try {
-        localStorage.setItem('safar_user_bookings', JSON.stringify(list));
-      } catch {}
-    }
+  const handleDeleteSavedPass = async (id: string) => {
+    await removeBookingPass(id);
+    setBookings((prev) => prev.filter((b) => b.id !== id));
   };
 
   const handleSelectCurrency = (newCurr: string) => {
@@ -359,30 +341,19 @@ function BookingsContent() {
     emitCurrencyChange(newCurr, liveRates);
   };
 
-  const handleSaveToPasses = (itemTitle: string, itemType: BookingType, itemProvider: string, costAmount?: number) => {
-    if (!selectedTripId) return;
-
-    const newBkg: Booking = {
-      id: `bkg-${Date.now()}`,
-      trip_id: selectedTripId,
-      user_id: 'usr_me',
+  const handleSaveToPasses = async (itemTitle: string, itemType: BookingType, itemProvider: string, costAmount?: number) => {
+    const saved = await saveBookingPass({
+      trip_id: selectedTripId || 'general-trip',
       type: itemType,
-      provider: itemProvider,
-      provider_ref: `REF-${Math.floor(100000 + Math.random() * 900000)}`,
       title: itemTitle,
-      status: 'confirmed',
-      amount: costAmount || null,
+      provider: itemProvider,
+      amount: costAmount || 0,
       currency: selectedCurrency,
-      check_in: `${searchDate}T10:00:00`,
-      check_out: null,
-      confirmation_code: `SFR-${Math.floor(1000 + Math.random() * 9000)}`,
-      details: { automatedVia: 'Safar AI Real-Time Booking Engine' },
-      cancellation_policy: 'Standard policy applies via official provider',
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    };
+      booking_date: searchDate,
+      status: 'confirmed',
+    });
 
-    saveBookingsState([newBkg, ...bookings]);
+    setBookings((prev) => [saved, ...prev]);
     setSaveNotice(`Saved "${itemTitle}" directly to your Confirmed Passes!`);
     setTimeout(() => setSaveNotice(null), 4000);
   };
@@ -429,23 +400,36 @@ function BookingsContent() {
   const originProfile = useMemo(() => resolveCityTransitProfile(searchOrigin), [searchOrigin]);
   const destProfile = useMemo(() => resolveCityTransitProfile(searchDest), [searchDest]);
 
-  // Real-time live destination weather
+  // Real-time live destination weather & OSRM road corridor
   useEffect(() => {
     let active = true;
-    async function loadWeather() {
+    async function loadLiveTelemetry() {
       if (!destProfile?.city) return;
       try {
         const w = await fetchLiveWeather(destProfile.lat, destProfile.lng, destProfile.city);
-        if (active && w) {
-          setDestWeather(w);
-        }
-      } catch (err) {}
+        if (active && w) setDestWeather(w);
+      } catch {}
+
+      if (searchOrigin && searchDest && searchOrigin.toLowerCase() !== searchDest.toLowerCase()) {
+        try {
+          const drive = await fetchLiveCorridorDrive(searchOrigin, searchDest);
+          if (active && drive?.isLive) {
+            setLiveDriveStats({
+              distanceKm: drive.distanceKm,
+              durationFormatted: drive.durationFormatted,
+              source: drive.source,
+            });
+          } else if (active) {
+            setLiveDriveStats(null);
+          }
+        } catch {}
+      }
     }
-    loadWeather();
+    loadLiveTelemetry();
     return () => {
       active = false;
     };
-  }, [destProfile?.city, destProfile?.lat, destProfile?.lng]);
+  }, [destProfile?.city, destProfile?.lat, destProfile?.lng, searchOrigin, searchDest]);
 
   const roadwayData = useMemo(() => {
     const res = searchRealTimeRoadways(searchOrigin, searchDest, searchDate, selectedCurrency, liveRates);
@@ -757,13 +741,21 @@ function BookingsContent() {
               <span>Search Real-Time Itineraries</span>
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
             </span>
-            {destWeather && (
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/40 text-[11px] font-mono text-emerald-900 dark:text-emerald-300">
-                <span>{destWeather.icon}</span>
-                <span className="font-semibold">{destWeather.city}:</span>
-                <span>{destWeather.temperature}{destWeather.temperatureUnit} • {destWeather.condition}</span>
-              </div>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {liveDriveStats && (
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/40 text-[11px] font-mono text-amber-900 dark:text-amber-300">
+                  <Car className="w-3 h-3" />
+                  <span>OSRM Highway: {liveDriveStats.distanceKm} km ({liveDriveStats.durationFormatted})</span>
+                </div>
+              )}
+              {destWeather && (
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/40 text-[11px] font-mono text-emerald-900 dark:text-emerald-300">
+                  <span>{destWeather.icon}</span>
+                  <span className="font-semibold">{destWeather.city}:</span>
+                  <span>{destWeather.temperature}{destWeather.temperatureUnit} • {destWeather.condition}</span>
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
@@ -1382,6 +1374,47 @@ function BookingsContent() {
                     <span className="text-[10px] text-ink-400 uppercase font-mono block">Arrival Gate</span>
                     <span className="text-sm font-bold text-ink-900 dark:text-white font-mono">{trackedData.arrival.gate}</span>
                   </div>
+                </div>
+
+                {/* Live OpenSky ADS-B Sector Flights */}
+                <div className="pt-4 border-t border-sand-200 dark:border-[#22332a] space-y-2.5">
+                  <div className="flex items-center justify-between text-xs font-mono">
+                    <span className="font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider">
+                      📡 {trackedData.source || 'OpenSky Network Sector Radar'}
+                    </span>
+                    <span className="text-[11px] text-ink-400">
+                      {trackedData.nearbyAirspace?.length || 0} live transponders detected
+                    </span>
+                  </div>
+
+                  {Array.isArray(trackedData.nearbyAirspace) && trackedData.nearbyAirspace.length > 0 && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                      {trackedData.nearbyAirspace.slice(0, 6).map((ac: any) => (
+                        <button
+                          key={ac.icao24}
+                          type="button"
+                          onClick={() => {
+                            setTrackerInput(ac.callsign);
+                            handleTrackFlight(ac.callsign);
+                          }}
+                          className="text-left p-3 rounded-xl bg-sand-50/70 dark:bg-[#18251f] hover:border-emerald-500/50 border border-sand-200 dark:border-[#22332a] transition-colors space-y-1"
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="font-mono font-bold text-xs text-ink-900 dark:text-white">
+                              ✈️ {ac.callsign}
+                            </span>
+                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                              {ac.onGround ? 'GROUND' : `${ac.altitudeFt.toLocaleString()} ft`}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-ink-500 dark:text-sand-400 font-mono flex items-center justify-between">
+                            <span>{ac.originCountry}</span>
+                            <span>{ac.speedKmh} km/h · {ac.headingDeg}°</span>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             ) : (
@@ -2115,9 +2148,19 @@ function BookingsContent() {
                   <span className="font-mono text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
                     {bkg.type}
                   </span>
-                  <span className="font-mono text-[11px] text-ink-400">
-                    {bkg.confirmation_code || bkg.provider_ref || 'CONFIRMED'}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-[11px] text-ink-400">
+                      {bkg.confirmation_code || bkg.provider_ref || 'CONFIRMED'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteSavedPass(bkg.id)}
+                      title="Remove saved pass"
+                      className="text-ink-400 hover:text-red-500 transition-colors"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
 
                 <div>
