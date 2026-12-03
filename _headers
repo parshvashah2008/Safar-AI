@@ -1,4 +1,9 @@
 /*
   X-Netlify-Drawer: off
-  X-Frame-Options: SAMEORIGIN
+  X-Frame-Options: DENY
   X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=(self), interest-cohort=()
+  Strict-Transport-Security: max-age=63072000; includeSubDomains; preload
+  X-XSS-Protection: 1; mode=block
+  Content-Security-Policy: default-src 'self' https:; script-src 'self' 'unsafe-inline' 'unsafe-eval' https:; style-src 'self' 'unsafe-inline' https:; img-src 'self' data: blob: https:; font-src 'self' data: https:; connect-src 'self' http://localhost:* http://127.0.0.1:* https://api.open-meteo.com https://open.er-api.com https://api.frankfurter.app https://nominatim.openstreetmap.org https://router.project-osrm.org https://opensky-network.org https://en.wikipedia.org https://api.mymemory.translated.net https://generativelanguage.googleapis.com https://api.groq.com https://*.supabase.co wss://*.supabase.co https:; frame-src 'self' https://www.google.com https://maps.google.com;
