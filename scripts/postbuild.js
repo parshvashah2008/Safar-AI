@@ -23,11 +23,7 @@ if (fs.existsSync(appDir)) {
   for (const file of files) {
     if (file.endsWith('.html')) {
       const src = path.join(appDir, file);
-      let htmlContent = fs.readFileSync(src, 'utf8');
-      const cacheMeta = '<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />\n<meta http-equiv="Pragma" content="no-cache" />\n<meta http-equiv="Expires" content="0" />';
-      if (htmlContent.includes('<head>')) {
-        htmlContent = htmlContent.replace('<head>', `<head>\n${cacheMeta}`);
-      }
+      const htmlContent = fs.readFileSync(src, 'utf8');
 
       fs.writeFileSync(path.join(nextDir, file), htmlContent, 'utf8');
       fs.writeFileSync(path.join(distDir, file), htmlContent, 'utf8');

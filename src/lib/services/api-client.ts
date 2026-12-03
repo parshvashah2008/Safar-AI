@@ -368,11 +368,31 @@ export async function fetchFlightTracker(
  * Fetch Live Highway Route Distance & Time between two city names (OSRM)
  */
 export async function fetchLiveCorridorDrive(originCity: string, destCity: string): Promise<LiveDriveRoute | null> {
-  const [oPlace, dPlace] = await Promise.all([fetchLiveGeocode(originCity), fetchLiveGeocode(destCity)]);
   const oProf = resolveCityTransitProfile(originCity);
   const dProf = resolveCityTransitProfile(destCity);
-  const oGeo = oPlace ? { lat: oPlace.latitude, lng: oPlace.longitude } : oProf.lat && oProf.lng ? { lat: oProf.lat, lng: oProf.lng } : null;
-  const dGeo = dPlace ? { lat: dPlace.latitude, lng: dPlace.longitude } : dProf.lat && dProf.lng ? { lat: dProf.lat, lng: dProf.lng } : null;
+
+  const oQuery = oProf.city ? `${oProf.city}${oProf.country ? `, ${oProf.country}` : ''}` : originCity;
+  const dQuery = dProf.city ? `${dProf.city}${dProf.country ? `, ${dProf.country}` : ''}` : destCity;
+
+  const [oPlace, dPlace] = await Promise.all([fetchLiveGeocode(oQuery), fetchLiveGeocode(dQuery)]);
+
+  const withinRange = (a: { lat: number; lng: number }, b: { lat: number; lng: number }) => {
+    const dLat = Math.abs(a.lat - b.lat);
+    const dLng = Math.abs(a.lng - b.lng);
+    return dLat < 6 && dLng < 6;
+  };
+
+  const oHub = oProf.lat && oProf.lng ? { lat: oProf.lat, lng: oProf.lng } : null;
+  const dHub = dProf.lat && dProf.lng ? { lat: dProf.lat, lng: dProf.lng } : null;
+
+  const oGeo = oPlace && (!oHub || withinRange({ lat: oPlace.latitude, lng: oPlace.longitude }, oHub))
+    ? { lat: oPlace.latitude, lng: oPlace.longitude }
+    : oHub || (oPlace ? { lat: oPlace.latitude, lng: oPlace.longitude } : null);
+
+  const dGeo = dPlace && (!dHub || withinRange({ lat: dPlace.latitude, lng: dPlace.longitude }, dHub))
+    ? { lat: dPlace.latitude, lng: dPlace.longitude }
+    : dHub || (dPlace ? { lat: dPlace.latitude, lng: dPlace.longitude } : null);
+
   if (!oGeo || !dGeo) return null;
   return fetchLiveDrivingRoute(oGeo, dGeo);
 }
