@@ -1,6 +1,6 @@
 /**
  * Safar AI - Real-Time Geocoding & Places Service
- * Powered by OpenStreetMap Nominatim API (Free, open global geospatial data).
+ * Powered by Open-Meteo Geocoding + OpenStreetMap Nominatim API.
  */
 
 export async function lookupPlace(query) {
@@ -9,11 +9,33 @@ export async function lookupPlace(query) {
   }
 
   const clean = query.trim();
+
+  // Primary: Open-Meteo Geocoding API (fast global city center resolution)
+  try {
+    const omUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(clean)}&count=1&language=en&format=json`;
+    const omRes = await fetch(omUrl, { signal: AbortSignal.timeout(3000) });
+    if (omRes.ok) {
+      const omData = await omRes.json();
+      const hit = omData?.results?.[0];
+      if (hit && typeof hit.latitude === 'number' && typeof hit.longitude === 'number') {
+        return {
+          name: hit.name || clean,
+          displayName: [hit.name, hit.admin1, hit.country].filter(Boolean).join(', '),
+          latitude: hit.latitude,
+          longitude: hit.longitude,
+          country: hit.country,
+          source: 'Open-Meteo Geocoder',
+        };
+      }
+    }
+  } catch {}
+
+  // Secondary: OpenStreetMap Nominatim
   try {
     const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(clean)}&limit=1`;
     const res = await fetch(url, {
       headers: {
-        'User-Agent': 'Safar-AI-Travel-App/1.0 (contact: info@safar-ai.org)',
+        'User-Agent': 'Safar-AI-Travel-App/2.0 (https://parshvashah2008.github.io/Safar-AI/)',
       },
       signal: AbortSignal.timeout(3500),
     });

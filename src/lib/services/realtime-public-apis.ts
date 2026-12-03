@@ -54,19 +54,41 @@ export interface LiveDestinationIntel {
 }
 
 /**
- * 1. Live Geocoding via OpenStreetMap Nominatim (24h cached)
+ * 1. Live City-Center Geocoding via Open-Meteo Geocoding API + Nominatim Fallback (24h cached)
  */
 export async function fetchLiveGeocode(query: string): Promise<LiveGeoPlace | null> {
   const clean = sanitizeTextInput(query, 120);
   if (!clean) return null;
 
   return globalApiCache.getOrLoad(`geo:${clean.toLowerCase()}`, 24 * 60 * 60 * 1000, async () => {
+    // Primary: Open-Meteo Geocoding API (fast, reliable, CORS-safe, works identically in Browser & Node)
+    try {
+      const omUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(clean)}&count=1&language=en&format=json`;
+      const omRes = await fetch(omUrl, { signal: AbortSignal.timeout(3500) });
+      if (omRes.ok) {
+        const omData = await omRes.json();
+        const hit = omData?.results?.[0];
+        if (hit && typeof hit.latitude === 'number' && typeof hit.longitude === 'number') {
+          return {
+            name: hit.name || clean,
+            displayName: [hit.name, hit.admin1, hit.country].filter(Boolean).join(', '),
+            latitude: hit.latitude,
+            longitude: hit.longitude,
+            country: hit.country,
+            source: 'Open-Meteo Live Geocoder',
+          };
+        }
+      }
+    } catch {}
+
+    // Fallback: OpenStreetMap Nominatim
     try {
       const url = `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&q=${encodeURIComponent(clean)}&limit=1`;
-      const res = await fetch(url, {
-        headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(4500),
-      });
+      const headers: Record<string, string> = { Accept: 'application/json' };
+      if (typeof window === 'undefined') {
+        headers['User-Agent'] = 'Safar-AI-Platform/2.0 (https://parshvashah2008.github.io/Safar-AI/)';
+      }
+      const res = await fetch(url, { headers, signal: AbortSignal.timeout(4500) });
       if (res.ok) {
         const rows = await res.json();
         if (Array.isArray(rows) && rows.length > 0) {
@@ -81,9 +103,8 @@ export async function fetchLiveGeocode(query: string): Promise<LiveGeoPlace | nu
           };
         }
       }
-    } catch {
-      // Timeout or network offline fallback
-    }
+    } catch {}
+
     return null;
   });
 }
