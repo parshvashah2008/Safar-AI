@@ -368,12 +368,11 @@ export async function fetchFlightTracker(
  * Fetch Live Highway Route Distance & Time between two city names (OSRM)
  */
 export async function fetchLiveCorridorDrive(originCity: string, destCity: string): Promise<LiveDriveRoute | null> {
+  const [oPlace, dPlace] = await Promise.all([fetchLiveGeocode(originCity), fetchLiveGeocode(destCity)]);
   const oProf = resolveCityTransitProfile(originCity);
   const dProf = resolveCityTransitProfile(destCity);
-  const [oGeo, dGeo] = await Promise.all([
-    oProf.lat && oProf.lng ? Promise.resolve({ lat: oProf.lat, lng: oProf.lng }) : fetchLiveGeocode(originCity).then((g) => (g ? { lat: g.latitude, lng: g.longitude } : null)),
-    dProf.lat && dProf.lng ? Promise.resolve({ lat: dProf.lat, lng: dProf.lng }) : fetchLiveGeocode(destCity).then((g) => (g ? { lat: g.latitude, lng: g.longitude } : null)),
-  ]);
+  const oGeo = oPlace ? { lat: oPlace.latitude, lng: oPlace.longitude } : oProf.lat && oProf.lng ? { lat: oProf.lat, lng: oProf.lng } : null;
+  const dGeo = dPlace ? { lat: dPlace.latitude, lng: dPlace.longitude } : dProf.lat && dProf.lng ? { lat: dProf.lat, lng: dProf.lng } : null;
   if (!oGeo || !dGeo) return null;
   return fetchLiveDrivingRoute(oGeo, dGeo);
 }
